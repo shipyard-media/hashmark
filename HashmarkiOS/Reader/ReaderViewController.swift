@@ -529,6 +529,9 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
 
     /// The folder picker last asked for (tests).
     private(set) weak var folderPicker: UIDocumentPickerViewController?
+    /// Tests only: takes the place of showing the picker. The system's picker is another process's view;
+    /// how long it takes to come up or to go away is its, not the reader's.
+    var presentFolderPickerForTesting: ((UIDocumentPickerViewController) -> Void)?
 
     /// The folder note's link: the folder picker, opened at the document's folder.
     func askForFolderAccess() {
@@ -536,6 +539,7 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         picker.directoryURL = document.fileURL.deletingLastPathComponent()
         picker.delegate = self
         folderPicker = picker
+        if let presentForTesting = presentFolderPickerForTesting { presentForTesting(picker); return }
         present(picker, animated: true)
     }
 

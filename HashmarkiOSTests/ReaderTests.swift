@@ -657,15 +657,16 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(ReaderPage.action(for: ReaderPage.allowFolderURL, pageURL: pageURL, isTap: true), .allowFolderAccess)
         XCTAssertEqual(ReaderPage.action(for: ReaderPage.allowFolderURL, pageURL: pageURL, isTap: false), .ignore)
 
+        // The reader's part is the picker it asks for and what it does with the folder chosen. The system's
+        // picker is another process's view (it takes seconds to come up and go away on a loaded runner), so
+        // it is not shown; the choice below is delivered the way the picker delivers it.
+        var shown: UIDocumentPickerViewController?
+        reader.presentFolderPickerForTesting = { shown = $0 }
         reader.askForFolderAccess()
         let picker = try XCTUnwrap(reader.folderPicker, "the folder picker")
+        XCTAssertTrue(shown === picker, "the reader hands the picker over to be shown")
+        XCTAssertTrue(picker.delegate === reader, "the reader hears the choice")
         XCTAssertEqual(picker.directoryURL?.standardizedFileURL, folder.standardizedFileURL, "opened at the note's folder")
-        // It comes up a moment later on iOS 27 (it's another process's view); put it away again.
-        if spin(until: { reader.presentedViewController === picker }, timeout: 10) {
-            var dismissed = false
-            reader.dismiss(animated: false) { dismissed = true }
-            XCTAssertTrue(spin(until: { dismissed }, timeout: 5))
-        }
 
         granted = true
         let loaded = reader.pagesLoaded
