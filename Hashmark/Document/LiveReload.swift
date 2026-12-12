@@ -111,8 +111,8 @@ final class LiveReloadController {
     func fileChanged() {
         goneCheck?.cancel()
         goneCheck = nil
-        guard let controller, let document = controller.markdownDocument, let url = document.fileURL,
-              let data = try? Data(contentsOf: url),
+        guard let controller, let document = controller.markdownDocument, !document.isConvertingToUTF8,
+              let url = document.fileURL, let data = try? Data(contentsOf: url),
               let (disk, format) = try? TextDecoding.decodeFile(data, preferring: document.fileFormat) else { return }
         if document.isDeletedFromDisk { controller.fileCameBack(with: disk) }
         document.fileFormat = format

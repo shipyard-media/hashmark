@@ -22,7 +22,29 @@ public enum IOSQuickLookPage {
         defer { try? handle.close() }
         let data = try handle.read(upToCount: limit) ?? Data()
         let isWhole = try data.count < limit || (handle.read(upToCount: 1) ?? Data()).isEmpty
-        return String(decodeStart(data, isWhole: isWhole).prefix(characters))
+        let text = decodeStart(data, isWhole: isWhole)
+        let start = String(text.prefix(characters))
+        return start.count < text.count || !isWhole ? tidyCut(start, limit: characters) : start
+    }
+
+    /// A start that was cut short ends on a line (when a line break comes in its second half: a
+    /// huge single line is left as cut), and a code fence that was open at the cut is closed, so
+    /// the icon shows a code block and not the rest of the page swallowed by an unclosed fence.
+    static func tidyCut(_ start: String, limit: Int) -> String {
+        var slice = start
+        if let newline = slice.lastIndex(of: "\n"), slice.distance(from: slice.startIndex, to: newline) > limit / 2 {
+            slice = String(slice[..<newline])
+        }
+        var open: String?
+        for line in slice.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop(while: { $0 == " " })
+            for marker in ["\u{60}\u{60}\u{60}", "~~~"] where trimmed.hasPrefix(marker) {
+                if let current = open { if current == marker { open = nil } } else { open = marker }
+                break
+            }
+        }
+        if let open { slice += "\n" + open }
+        return slice
     }
 
     /// `data` decoded like the reader decodes a file. A cut-off start is first trimmed to a
@@ -106,7 +128,10 @@ final class IOSPageSnapshotter: NSObject, WKNavigationDelegate {
             page.replaceSubrange(styleRange, with: css)
         }
         snapshotter.webView.loadHTMLString(page, baseURL: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { snapshotter.finish(nil) }
+        // The four seconds a page gets start when it commits (see `didCommit`): launching the web
+        // content process comes first, and takes a second or two (4 to 40 on a loaded runner), which
+        // is not the page hanging. This only stops a launch that never ends.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak snapshotter] in snapshotter?.finish(nil) }
     }
 
     private init(size: CGSize, scale: CGFloat, appearance: UIUserInterfaceStyle, completion: @escaping (UIImage?) -> Void) {
@@ -121,6 +146,11 @@ final class IOSPageSnapshotter: NSObject, WKNavigationDelegate {
         self.completion = completion
         super.init()
         webView.navigationDelegate = self
+    }
+
+    /// The page has started to arrive: from here it has four seconds to draw and be snapshotted.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.finish(nil) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

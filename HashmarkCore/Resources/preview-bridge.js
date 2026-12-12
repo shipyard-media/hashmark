@@ -621,7 +621,11 @@
       }
       findState = state;
       rememberCurrent(state, page, matches, index);
-      drawFindHighlights(page, boxes);
+      // WebKit's list can be short of the page's own: the current match alone (setCurrentFindMatch
+      // when it comes first), or rectangles WebKit didn't report for every match. The page's text
+      // is the authority then: draw every match from it, so none goes unmarked and the app never
+      // has to redraw them.
+      drawFindHighlights(page, boxes.length < matches.length ? null : boxes);
     },
 
     // The current find match (page rectangle): marked, and scrolled into view, a third of the
