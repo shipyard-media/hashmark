@@ -1,6 +1,8 @@
 import UIKit
 
-/// Launch-environment hooks for the UI tests (never set in normal use).
+#if DEBUG
+/// Launch-environment hooks for the UI tests (never set in normal use). Debug builds only: the
+/// UI tests run the Debug app, and a Release build has none of this (the stub below).
 enum TestHooks {
     /// `HASHMARK_UITEST_SAMPLE=1`: open a sample document at launch instead of the browser, written
     /// fresh. `HASHMARK_UITEST_SAMPLE=reopen`: open the sample as the last run left it (written only if
@@ -64,6 +66,10 @@ enum TestHooks {
     /// save-failed alert, so a test can check that the document stays open and saves afterwards.
     static var savesFail = ProcessInfo.processInfo.environment["HASHMARK_UITEST_FAIL_SAVES"] == "1"
 
+    /// `HASHMARK_UITEST_NO_AUTOSAVE=1`: autosave saves nothing, so an edit reaches the disk only through
+    /// a save or a close, and a test can tell which one did it.
+    static var noAutosave: Bool { ProcessInfo.processInfo.environment["HASHMARK_UITEST_NO_AUTOSAVE"] == "1" }
+
     /// `HASHMARK_UITEST_APPEARANCE=dark|light`.
     static var interfaceStyle: UIUserInterfaceStyle? {
         switch ProcessInfo.processInfo.environment["HASHMARK_UITEST_APPEARANCE"] {
@@ -72,7 +78,24 @@ enum TestHooks {
         default: return nil
         }
     }
+
 }
+#else
+/// Release: no test hooks. The values the app reads are fixed, and the hooks that post or observe
+/// notifications aren't compiled at all.
+enum TestHooks {
+    static func sampleDocumentURL() -> URL? { nil }
+    static var initialMode: DocumentMode { .preview }
+    static var showsFormattingBar: Bool { false }
+    static var scrollAnchor: String? { nil }
+    static var reopensLastDocument: Bool { false }
+    static var restoresLastDocument: Bool { false }
+    static var caretAtEnd: Bool { false }
+    static let isUITest = false
+    static var savesFail = false
+    static var interfaceStyle: UIUserInterfaceStyle? { nil }
+}
+#endif
 
 /// A document with every kind of content the reader draws.
 enum ReaderSample {

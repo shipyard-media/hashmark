@@ -41,7 +41,9 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
     private var showingSaveError = false
     /// While a close is saving: its failure is reported by the close's own alert (Keep Editing,
     /// Close Without Saving, Try Again), not the general save-error alert (OK).
-    private var isClosing = false
+    var isClosing = false // internal for the tests (see closeFailed)
+    /// The close's save-failed alert, while it is up.
+    private weak var closeSaveAlert: UIAlertController?
 
     /// How long after typing pauses the preview is brought up to date (when it's shown; while only
     /// the editor is, the outline still follows, a little later).
@@ -89,7 +91,9 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
 
         editor = MarkdownEditorView()
         editor.delegate = self
+        #if DEBUG
         if TestHooks.caretAtEnd { observeFocusEditorAtEndForTest() }
+        #endif
         editor.isEditable = false // until the document has opened
 
         // The panes end at the keyboard (when there's one on screen), so the caret and the end of
@@ -143,6 +147,7 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
         }
     }
 
+    #if DEBUG
     /// UI tests only (HASHMARK_UITEST_CARET=end): a test asks for the keyboard focus and the caret
     /// at the end without a tap, which would put the caret where it lands (TestHooks.focusEditorAtEnd).
     private func observeFocusEditorAtEndForTest() {
@@ -158,6 +163,7 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
         editor.selectedRange = NSRange(location: (editor.text ?? "").utf16.count, length: 0)
         editor.becomeFirstResponder()
     }
+    #endif
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -484,10 +490,12 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        #if DEBUG
         if let marker = TestHooks.opensSecondDocumentMarker, !TestHooks.secondDocumentRequested, editor.text.contains(marker) { // UI tests only
             TestHooks.secondDocumentRequested = true
             NotificationCenter.default.post(name: TestHooks.openSecondDocument, object: nil)
         }
+        #endif
         updateChangeState()
         previewIsStale = true
         renderTimer?.invalidate()
@@ -746,10 +754,12 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
     }
 
     deinit {
+        #if DEBUG
         if TestHooks.caretAtEnd {
             CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
                                                CFNotificationName(TestHooks.focusEditorAtEnd as CFString), nil)
         }
+        #endif
         restoreRetry?.cancel()
         positionTimeout?.cancel()
     }
@@ -858,25 +868,45 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
                 LastOpenDocument.forget()
                 completion(true)
             } else {
-                // Still open (reopened): the editor's text is the document's again.
-                if self.isDocumentOpen, let editor = self.editor { self.document.currentText = { editor.text ?? "" } }
-                self.showCloseSaveError()
+                self.closeFailed()
                 completion(false)
             }
         }
     }
 
+    /// The close couldn't save: the document is still open (reopened), so the editor's text is its
+    /// text again, and the alert says so. Internal for the tests: the unit-test host never finishes a
+    /// UIDocument close that fails to save (the UI tests cover the whole path).
+    func closeFailed() {
+        if isDocumentOpen, let editor { document.currentText = { editor.text ?? "" } }
+        showCloseSaveError()
+    }
+
     /// Closing couldn't save the edits: keep the document open, with the choice to try again or
     /// to close and lose the changes that aren't saved.
-    private func showCloseSaveError() {
-        // The general save-error alert may already be up for this failure (an autosave that failed
-        // just before): it gives way to this one, which has the choice to keep editing.
-        if let alert = presentedViewController as? UIAlertController, showingSaveError {
-            showingSaveError = false
-            alert.dismiss(animated: false) { [weak self] in self?.showCloseSaveError() }
+    ///
+    /// Whatever the reader is already showing (the general save-error alert from an autosave that
+    /// failed just before, the folder picker, the outline) gives way to this alert, which has the
+    /// choice to keep editing. If it can't be shown at all, isClosing is cleared here: it is
+    /// otherwise cleared by the alert's answer, and left set it would hide every later save-error
+    /// alert, so edits could be lost without a word.
+    private func showCloseSaveError(attempt: Int = 0) {
+        // Already up (another close failed while it waits): one is enough.
+        if let up = closeSaveAlert, presentedViewController === up { return }
+        guard viewIfLoaded?.window != nil, attempt < 30 else {
+            isClosing = false
             return
         }
-        guard presentedViewController == nil else { return }
+        if let presented = presentedViewController {
+            if presented.isBeingPresented || presented.isBeingDismissed {
+                // Mid-transition: it can't be presented over or dismissed yet. Look again shortly.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.showCloseSaveError(attempt: attempt + 1) }
+            } else {
+                showingSaveError = false
+                presented.dismiss(animated: false) { [weak self] in self?.showCloseSaveError(attempt: attempt + 1) }
+            }
+            return
+        }
         let alert = UIAlertController(title: L10n.text("The document couldn’t be saved."),
                                       message: L10n.text("It stays open, and your changes are still here. Closing it now loses the changes that aren’t saved."),
                                       preferredStyle: .alert)
@@ -899,6 +929,7 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
             self?.isClosing = false
             self?.close()
         })
+        closeSaveAlert = alert
         present(alert, animated: true)
     }
 

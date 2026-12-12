@@ -147,6 +147,14 @@ final class MarkdownFileDocument: UIDocument {
         }
     }
 
+    #if DEBUG
+    /// UI tests only (HASHMARK_UITEST_NO_AUTOSAVE=1): see TestHooks.noAutosave.
+    override func autosave(completionHandler: ((Bool) -> Void)? = nil) {
+        if TestHooks.noAutosave { completionHandler?(true); return }
+        super.autosave(completionHandler: completionHandler)
+    }
+    #endif
+
     override func contents(forType typeName: String) throws -> Any {
         if TestHooks.savesFail { throw CocoaError(.fileWriteNoPermission) } // UI tests only
         if let currentText { text = currentText() }

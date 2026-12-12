@@ -30,10 +30,12 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     override func viewDidLoad() {
         super.viewDidLoad()
         delegate = self
+        #if DEBUG
         if TestHooks.opensSecondDocumentMarker != nil {
             NotificationCenter.default.addObserver(self, selector: #selector(openSecondDocumentForTest),
                                                    name: TestHooks.openSecondDocument, object: nil)
         }
+        #endif
         allowsDocumentCreation = true
         allowsPickingMultipleItems = false
     }
@@ -102,6 +104,7 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
         }
     }
 
+    #if DEBUG
     /// UI tests only (TestHooks.opensSecondDocumentMarker): opens a second document over the one
     /// being edited, as Files' "Open in Hashmark" does.
     @objc func openSecondDocumentForTest() {
@@ -109,6 +112,7 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
         try? Data("# Second document\n\nOpened over the first.\n".utf8).write(to: url)
         presentDocument(at: url, mode: .edit)
     }
+    #endif
 
     func showOpenError(_ error: Error?) {
         let alert = UIAlertController(title: L10n.text("The document couldn’t be opened."),

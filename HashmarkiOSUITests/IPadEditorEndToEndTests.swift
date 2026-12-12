@@ -162,7 +162,9 @@ final class IPadEditorEndToEndTests: XCTestCase {
     /// Another document opened over one being edited (as "Open in Hashmark" from Files does): the
     /// first is saved and closed before the second shows, so its edit is on disk.
     func testOpeningAnotherDocumentSavesTheFirst() throws {
-        let app = launchInEditMode(extra: ["HASHMARK_UITEST_SECOND": Self.secondMarker])
+        // Autosave is off: the edit reaches the disk only if opening the second document saves the
+        // first (it would otherwise be saved by an autosave during the wait, masking a regression).
+        let app = launchInEditMode(extra: ["HASHMARK_UITEST_SECOND": Self.secondMarker, "HASHMARK_UITEST_NO_AUTOSAVE": "1"])
         let line = "Saved before another opens \(token())"
         append("\n\n\(line)", in: app)
         // The marker opens the second document, which replaces the editor's text: typed on its own.

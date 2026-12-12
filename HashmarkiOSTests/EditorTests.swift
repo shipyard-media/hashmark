@@ -372,4 +372,74 @@ final class EditorTests: XCTestCase {
         XCTAssertTrue(reader.webView.isHidden)
         XCTAssertFalse(reader.editor.isHidden)
     }
+
+    // MARK: Closing
+
+    /// Runs a button of an alert, as a tap would.
+    private func tap(_ title: String, in alert: UIAlertController) throws {
+        let action = try XCTUnwrap(alert.actions.first { $0.title == title }, "a \(title) button")
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        let handler = try XCTUnwrap(action.value(forKey: "handler"), "its handler")
+        unsafeBitCast(handler as AnyObject, to: Handler.self)(action)
+    }
+
+    /// A close that can't save while the reader already shows something else (the folder picker,
+    /// the outline): that screen gives way to the save-failed alert, and the close doesn't stay
+    /// pending. Keep Editing then ends it, so a later save failure is reported again.
+    func testTheCloseAlertShowsOverAnotherPresentedScreen() throws {
+        let url = try temporaryFile(Data("# Start\n".utf8))
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
+        let previousRoot = window.rootViewController
+        let document = MarkdownFileDocument(fileURL: url)
+        let reader = ReaderViewController(document: document, mode: .edit)
+        window.rootViewController = UINavigationController(rootViewController: reader)
+        addTeardownBlock {
+            window.rootViewController = previousRoot
+            var closed = false
+            document.close { _ in closed = true }
+            _ = self.spin(until: { closed }, timeout: 10)
+        }
+        XCTAssertTrue(spin(until: { reader.isDocumentOpen }, timeout: 20), "opened")
+
+        let sheet = UIViewController()
+        sheet.modalPresentationStyle = .pageSheet
+        reader.present(sheet, animated: false)
+        XCTAssertTrue(spin(until: { reader.presentedViewController === sheet && !sheet.isBeingPresented }, timeout: 5), "the sheet is up")
+
+        reader.editor.selectedRange = NSRange(location: (reader.editor.text as NSString).length, length: 0)
+        reader.editor.insertText("Edited.\n")
+        XCTAssertTrue(document.hasUnsavedChanges)
+        reader.isClosing = true // a close is saving
+        reader.closeFailed()
+
+        XCTAssertTrue(spin(until: { reader.presentedViewController is UIAlertController }, timeout: 5),
+                      "the save-failed alert replaced the sheet, not \(String(describing: reader.presentedViewController))")
+        let alert = try XCTUnwrap(reader.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.actions.map(\.title), ["Keep Editing", "Close Without Saving", "Try Again"], "the close's own alert")
+        XCTAssertTrue(reader.isClosing, "the close is pending until it is answered")
+        XCTAssertTrue(reader.isDocumentOpen, "the document stays open")
+
+        try tap("Keep Editing", in: alert)
+        XCTAssertFalse(reader.isClosing, "answering the alert ends the close")
+        XCTAssertTrue(document.hasUnsavedChanges, "the edit is still unsaved, and kept")
+    }
+
+    /// The same failed close with the reader off screen: there is nothing to show the alert on,
+    /// and the close must not stay pending (isClosing would hide every later save-error alert).
+    func testAFailedCloseOffScreenDoesNotLeaveTheCloseOpen() throws {
+        let url = try temporaryFile(Data("# Start\n".utf8))
+        let document = MarkdownFileDocument(fileURL: url)
+        let reader = ReaderViewController(document: document, mode: .edit)
+        reader.loadViewIfNeeded()
+        addTeardownBlock {
+            var closed = false
+            document.close { _ in closed = true }
+            _ = self.spin(until: { closed }, timeout: 10)
+        }
+        XCTAssertTrue(spin(until: { reader.isDocumentOpen }, timeout: 20), "opened")
+        reader.editor.insertText("Edited.\n")
+        reader.isClosing = true // a close is saving
+        reader.closeFailed()
+        XCTAssertFalse(reader.isClosing, "no alert could be shown, so the close isn't left pending")
+    }
 }
