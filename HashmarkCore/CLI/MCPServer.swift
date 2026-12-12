@@ -15,7 +15,7 @@ import Foundation
 public enum MCPServer {
     public static let supportedProtocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
     public static let serverName = "hashmark"
-    public static let serverVersion = "1.0.2"
+    public static let serverVersion = "1.1"
     /// The largest document a tool reads (bytes).
     public static let maxDocumentBytes = 64 * 1024 * 1024
 

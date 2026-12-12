@@ -2,8 +2,9 @@
 #
 # Ad-hoc signing (Config/Signing.xcconfig without a Signing.local.xcconfig): no team, no secrets.
 # Left out, because a hosted runner can't run them:
-#   - HashmarkUITests and HashmarkiOSUITests (UI tests and accessibility audits): they need
-#     Automation Mode and Accessibility permission, which need a person at the Mac.
+#   - HashmarkUITests and the accessibility audits: they need Automation Mode and Accessibility
+#     permission, which need a person at the Mac. (The iPad editor's UI tests run in the
+#     ipad-editor job below, on an iPad simulator.)
 #   - OpenPerformanceTests (PerformanceTests.swift): wall-clock open-time limits (250 ms) that a
 #     shared VM doesn't meet.
 #   - Two iOS thumbnail tests that need WebKit to draw a page offscreen
@@ -215,4 +216,109 @@ jobs:
         with:
           name: test-results
           path: build/*.xcresult
+          retention-days: 7
+
+  ipad-editor:
+    name: iPad editor end-to-end and screenshots
+    # The iOS UI tests on an iPad simulator: the editor's end-to-end tests (open, edit, save,
+    # reopen; formatting bar, Find and Replace, modes, a new document from the browser), the
+    # existing editor and landscape UI tests, and the four screenshots (portrait and landscape,
+    # light and dark), uploaded as the ipad-editor-screenshots artifact.
+    # (Automation Mode is a Mac UI test need; the iOS simulator runs these.) The editor's
+    # accessibility audit stays on a Mac (see the top of this file).
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: iPad simulator
+        # The newest iPad Pro 13-inch on the image's iOS 27.2 runtime (another iPad if it has none).
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ipads = [(rt, d) for rt, ds in devices.items() if "iOS-27-2" in rt for d in ds if d["name"].startswith("iPad")]
+          ipads.sort(key=lambda p: (not p[1]["name"].startswith("iPad Pro 13"), not p[1]["name"].startswith("iPad Pro"), p[1]["name"]))
+          print(ipads[0][1]["udid"]); print(ipads[0][1]["name"], file=sys.stderr)')
+          echo "IPAD_UDID=$UDID" >> "$GITHUB_ENV"
+          if ! xcrun simctl list devices | grep "$UDID" | grep -q Booted; then xcrun simctl boot "$UDID"; fi
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: iPad UI tests
+        # Each test runs once (no retries). A test that hangs fails after its time allowance
+        # (with a sample of what it was doing) instead of holding the job; the step has its own limit.
+        timeout-minutes: 40
+        env:
+          TEST_RUNNER_HASHMARK_SHOTS_DIR: ${{ github.workspace }}/build/ipad-editor-screenshots
+        run: |
+          set -o pipefail
+          mkdir -p build # tee opens its log before xcodebuild creates build/
+          # While the tests run: sample the app from the host when its main thread stalls 10 s or more.
+          scripts/sample-on-stall.sh "$IPAD_UDID" build/stall-samples > build/sample-on-stall.log 2>&1 &
+          SAMPLER=$!
+          trap 'kill $SAMPLER 2>/dev/null || true' EXIT
+          xcodebuild test -project Hashmark.xcodeproj -scheme HashmarkiOS \
+            -destination "platform=iOS Simulator,id=$IPAD_UDID" -derivedDataPath build/DerivedData \
+            -resultBundlePath build/ipad-ui.xcresult \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 360 \
+            -only-testing:HashmarkiOSUITests/IPadEditorEndToEndTests \
+            -only-testing:HashmarkiOSUITests/IPadEditorScreenshotTests \
+            -only-testing:HashmarkiOSUITests/EditorUITests \
+            -only-testing:HashmarkiOSUITests/LandscapeUITests \
+            -only-testing:HashmarkiOSUITests/RelaunchRestoreUITests \
+            -skip-testing:HashmarkiOSUITests/EditorUITests/testEditorAccessibilityAudit \
+            2>&1 | tee build/ipad-ui.log
+
+      - name: Save the simulator's log
+        # Even when the UI tests fail: the app's own log (LastOpenDocument, the main-thread watchdog).
+        if: always()
+        run: |
+          mkdir -p build/simulator-log
+          xcrun simctl spawn "$IPAD_UDID" log show --last 45m --info --debug --predicate 'subsystem == "com.toddw.Hashmark" OR process == "Hashmark"' --style compact > build/simulator-log/hashmark.log 2>&1 || echo "log show failed" >> build/simulator-log/hashmark.log
+          xcrun simctl spawn "$IPAD_UDID" log collect --last 45m --output build/simulator-log/simulator.logarchive > /dev/null 2>&1 || echo "log collect failed"
+          ls -la build/simulator-log
+          grep -a WATCHDOG build/simulator-log/hashmark.log | head -40 || true
+
+      - name: Simulator log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-simulator-log
+          path: |
+            build/simulator-log/
+            build/stall-samples/
+            build/sample-on-stall.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Check the four screenshots
+        if: always()
+        run: |
+          for shot in portrait-light portrait-dark landscape-light landscape-dark; do
+            f="build/ipad-editor-screenshots/ipad-editor-$shot.png"
+            test -s "$f" || { echo "missing or empty: $f"; exit 1; }
+          done
+          ls -l build/ipad-editor-screenshots/ipad-editor-*.png
+
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-editor-screenshots
+          path: build/ipad-editor-screenshots/ipad-editor-*.png
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Keep the test results
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-ui-test-results
+          path: |
+            build/*.xcresult
+            build/ipad-ui.log
           retention-days: 7

@@ -1,16 +1,29 @@
+#if os(macOS)
 import AppKit
+typealias HighlighterFont = NSFont
+typealias HighlighterColor = NSColor
+typealias TextStorageEditActions = NSTextStorageEditActions
+#else
+import UIKit
+typealias HighlighterFont = UIFont
+typealias HighlighterColor = UIColor
+typealias TextStorageEditActions = NSTextStorage.EditActions
+#endif
 import HashmarkCore
 
 /// Lightweight regex-based syntax highlighting for the markdown source editor.
+/// Shared as it is by the Mac editor and the iPhone and iPad editor (Live mode is Mac-only).
 final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
-    var baseFont: NSFont {
+    var baseFont: HighlighterFont {
         didSet { boldFont = Self.bold(baseFont) }
     }
-    private var boldFont: NSFont
+    private var boldFont: HighlighterFont
     private var isHighlighting = false
 
+    #if os(macOS)
     /// Live mode styling (nil in the plain source editor).
     var live: LiveStyler?
+    #endif
     /// The range being edited; Live mode shows markdown syntax there.
     private(set) var reveal: NSRange?
     /// Fenced code blocks of the text, kept current as it's edited.
@@ -23,13 +36,17 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         lines.textLength == text.length ? lines.lineNumber(at: offset) : TaskListEditor.lineNumber(atUTF16Offset: offset, in: text)
     }
 
-    init(font: NSFont) {
+    init(font: HighlighterFont) {
         baseFont = font
         boldFont = Self.bold(font)
     }
 
-    private static func bold(_ font: NSFont) -> NSFont {
+    private static func bold(_ font: HighlighterFont) -> HighlighterFont {
+        #if os(macOS)
         NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+        #else
+        font.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: font.pointSize) } ?? font
+        #endif
     }
 
     private struct Rule {
@@ -42,12 +59,18 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         try! NSRegularExpression(pattern: pattern, options: options)
     }
 
-    private static let headingColor = NSColor.systemBlue
+    private static let headingColor = HighlighterColor.systemBlue
+    #if os(macOS)
     private static let markupColor = NSColor.secondaryLabelColor
-    private static let codeColor = NSColor.systemPink
-    private static let linkColor = NSColor.systemTeal
-    private static let quoteColor = NSColor.systemGreen
-    private static let listColor = NSColor.systemOrange
+    static let textColor = NSColor.textColor
+    #else
+    private static let markupColor = UIColor.secondaryLabel
+    static let textColor = UIColor.label
+    #endif
+    private static let codeColor = HighlighterColor.systemPink
+    private static let linkColor = HighlighterColor.systemTeal
+    private static let quoteColor = HighlighterColor.systemGreen
+    private static let listColor = HighlighterColor.systemOrange
 
     private static let rules: [Rule] = [
         Rule(regex: re(#"^[ \t]{0,3}#{1,6}[ \t].*$"#), group: 0) { [$0.fontKey: $0.boldFont, .foregroundColor: headingColor] },
@@ -69,7 +92,7 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
     /// without comparing megabytes of text.
     private(set) var textGeneration = 0
 
-    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: TextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
         if editedMask.contains(.editedCharacters) { textGeneration &+= 1 }
         guard editedMask.contains(.editedCharacters), !isHighlighting else { return }
@@ -82,6 +105,7 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
             progressiveCursor = max(editedRange.location, cursor + delta)
         }
         styledAhead = IndexSet() // positions moved; the edited paragraph is restyled below
+        willRestyleAfterEditing?(editedRange, delta)
         // Full-document pass keeps multi-line constructs correct; it is fast for
         // typical documents. Very large files get paragraph-local updates.
         if textStorage.length < 300_000 {
@@ -95,6 +119,12 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
     /// While true, edits only keep the code-block index current (the caller highlights
     /// everything afterwards, e.g. when a whole new document is put in the editor).
     var suspended = false
+
+    /// An edit (its range in the new text, and the change in length), before the restyle that
+    /// follows it, and each restyled range after it's styled: the iOS editor keeps its spelling
+    /// marks with these (a restyle sets every attribute afresh).
+    var willRestyleAfterEditing: ((NSRange, Int) -> Void)?
+    var didStyle: ((NSTextStorage, NSRange) -> Void)?
 
     /// Texts longer than this are highlighted progressively.
     var progressiveThreshold = 256 * 1024
@@ -212,6 +242,7 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         return NSMaxRange(text.lineRange(for: NSRange(location: target, length: 0)))
     }
 
+    #if os(macOS)
     /// Live mode: the caret moved, so show syntax on the new line and hide it on the old one.
     func updateReveal(_ storage: NSTextStorage, to newReveal: NSRange?) {
         guard let live else { reveal = newReveal; return }
@@ -231,16 +262,19 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         storage.endEditing()
         isHighlighting = false
     }
+    #endif
 
     private func highlight(_ storage: NSTextStorage, in range: NSRange) {
         isHighlighting = true
         defer { isHighlighting = false }
+        #if os(macOS)
         if let live {
             live.style(storage, in: range, reveal: reveal, codeBlocks: codeBlocks, lineIndex: lines)
             return
         }
+        #endif
         let string = storage.string
-        storage.setAttributes([.font: baseFont, .foregroundColor: NSColor.textColor], range: range)
+        storage.setAttributes([.font: baseFont, .foregroundColor: Self.textColor], range: range)
 
         let codeBlocks = self.codeBlocks
         for rule in Self.rules {
@@ -258,5 +292,6 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
                 storage.addAttributes([.foregroundColor: Self.codeColor, .font: baseFont], range: r)
             }
         }
+        didStyle?(storage, range)
     }
 }

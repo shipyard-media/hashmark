@@ -46,8 +46,10 @@ final class ReaderTests: XCTestCase {
         }
         // One BOM marks the encoding; a second U+FEFF is content (as on the Mac).
         XCTAssertEqual(try TextDecoding.decode(Data([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF]) + Data("x".utf8)), "\u{FEFF}x")
+        // Written back the way it was read (the editor saves in place).
         let document = MarkdownFileDocument(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("y.md"))
-        XCTAssertThrowsError(try document.contents(forType: "net.daringfireball.markdown"), "a reader never writes")
+        try document.load(fromContents: samples[1], ofType: nil)
+        XCTAssertEqual(try document.contents(forType: "net.daringfireball.markdown") as? Data, samples[1])
     }
 
     // MARK: No network
@@ -87,6 +89,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool, true)
         let types = try XCTUnwrap(info["CFBundleDocumentTypes"] as? [[String: Any]])
         XCTAssertTrue(types.contains { ($0["LSItemContentTypes"] as? [String])?.contains("net.daringfireball.markdown") == true })
+        XCTAssertTrue(types.contains { $0["CFBundleTypeRole"] as? String == "Editor" }, "Markdown documents are edited in place")
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom == .pad || UIDevice.current.userInterfaceIdiom == .phone, true)
     }
 

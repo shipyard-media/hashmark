@@ -331,7 +331,7 @@ public enum CLIHelp {
       headings: {"ok":true,"command":"headings","headings":[{"level":1,"title":"...","line":1,"anchor":"..."}]}
       stats:    {"ok":true,"command":"stats","words":0,"characters":0,"reading_minutes":0,"words_per_minute":230}
       html:     {"ok":true,"command":"html","html":"...","page":false}
-      version:  {"ok":true,"command":"version","version":"1.0.2"}
+      version:  {"ok":true,"command":"version","version":"1.1"}
       help:     {"ok":true,"command":"help","text":"..."}
       error:    {"ok":false,"error":{"code":"needs_input","message":"..."}}
 

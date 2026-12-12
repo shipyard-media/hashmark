@@ -5,10 +5,10 @@ import HashmarkCore
 /// as one page.
 enum ReaderPage {
     /// Dynamic Type: the page's text follows the system text size (and changes with it, live);
-    /// everything in the stylesheet is sized relative to it.
+    /// everything in the stylesheet is sized relative to it. The text column is the editor's.
     static let css = """
     body { font: -apple-system-body; line-height: 1.6; -webkit-text-size-adjust: 100%; }
-    #mdr-content { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+    \(DocumentLayout.previewCSS)
     li.task-list-item > input.task-list-item-checkbox[disabled] {
       appearance: none; -webkit-appearance: none; pointer-events: none; opacity: 1;
       width: .95em; height: .95em; border: 1.5px solid var(--fg-muted); border-radius: 3px; background: transparent;
