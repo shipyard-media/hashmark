@@ -53,7 +53,8 @@ public enum PreviewTemplate {
     }
 
     public static func html(allowRemoteImages: Bool, body: String = "", title: String = "", forExport: Bool = false,
-                     quickLook: Bool = false, themeCSS: String = "") -> String {
+                     quickLook: Bool = false, themeCSS: String = "",
+                     coversSafeArea: Bool = false) -> String {
         let csp = contentSecurityPolicy(allowRemoteImages: allowRemoteImages, forExport: forExport, quickLook: quickLook)
         // Math's stylesheet: the preview loads its fonts as math appears; a standalone page with
         // math carries them (and one without carries nothing).
@@ -69,7 +70,7 @@ public enum PreviewTemplate {
         <meta name="referrer" content="no-referrer">
         <meta http-equiv="x-dns-prefetch-control" content="off">
         <meta name="color-scheme" content="light dark">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="viewport" content="width=device-width, initial-scale=1\(coversSafeArea ? ", viewport-fit=cover" : "")">
         <title>\(HTMLSanitizer.escapeText(title))</title>
         <style>
         \(mathCSS)

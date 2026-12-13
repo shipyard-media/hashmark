@@ -2,6 +2,9 @@ import UIKit
 
 /// Launch-environment hooks for the UI tests (never set in normal use).
 enum TestHooks {
+    /// Tests: scripts added to every reader page at document start (in the app's content world).
+    nonisolated(unsafe) static var pageScripts: [String] = []
+
     /// `HASHMARK_UITEST_SAMPLE=1`: open a sample document at launch instead of the browser.
     static func sampleDocumentURL() -> URL? {
         guard ProcessInfo.processInfo.environment["HASHMARK_UITEST_SAMPLE"] == "1" else { return nil }

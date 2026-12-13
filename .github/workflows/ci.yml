@@ -11,10 +11,11 @@
 #     testFilesThumbnailIsRenderedNotPlainText): on the hosted VM WebKit's snapshot comes back
 #     empty (the extension then draws its plain-text fallback, as designed). They pass on the
 #     iOS 17.4 simulator on a Mac.
-# A failed test is retried up to twice (-retry-tests-on-failure): WebKit on these GPU-less VMs
-# now and then doesn't load a page in time (the iOS reader's page load missed once). A real
-# regression fails all three tries; a retried pass shows in the log.
-# Except the preview-only Find tests: never retried, and run 10 times in a step of their own.
+# Nothing is retried: a failure is a failure. A test that hangs fails after 240 s (with a
+# backtrace in the log) instead of holding the job for its hour. The tests that used to need a retry on these
+# GPU-less VMs wait for the condition they check (a page laid out, highlights drawn, WebKit's
+# processes up), not for a fixed time, and run 10 times in steps of their own (the preview-only
+# Find tests, FindHighlightReloadTests, and the iOS reader and thumbnail tests that were flaky).
 # (Their first Find Next used to leave the match off screen now and then on this runner: the
 # page was laid out below the find bar only after WebKit had revealed the match. Fixed in
 # PreviewFindHost; these runs keep it fixed.)
@@ -69,10 +70,11 @@ jobs:
           # preview reload took 277 ms). xcodebuild hands TEST_RUNNER_* to the tests unprefixed.
           TEST_RUNNER_HASHMARK_NO_LATENCY_BARS: "1"
         run: |
-          xcodebuild test -project Hashmark.xcodeproj -scheme Hashmark \
+          scripts/ci-hang-sample.sh xcodebuild test -project Hashmark.xcodeproj -scheme Hashmark \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
             -resultBundlePath build/mac-unit.xcresult \
-            -only-testing:HashmarkTests -retry-tests-on-failure -test-iterations 3 \
+            -only-testing:HashmarkTests \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
             -skip-testing:HashmarkTests/OpenPerformanceTests \
             -skip-testing:HashmarkTests/EndToEndTests \
             -skip-testing:HashmarkTests/QuickLookEndToEndTests \
@@ -141,11 +143,19 @@ jobs:
 
       - name: Preview-only Find, 10 runs, no retries
         run: |
-          xcodebuild test-without-building -project Hashmark.xcodeproj -scheme Hashmark \
+          scripts/ci-hang-sample.sh xcodebuild test-without-building -project Hashmark.xcodeproj -scheme Hashmark \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
             -resultBundlePath build/mac-preview-find.xcresult -test-iterations 10 \
             -only-testing:HashmarkTests/WindowIntegrationTests/testFindInPreviewOnlyMode \
             -only-testing:HashmarkTests/WindowIntegrationTests/testFindInPreviewOnlyModeWithThePlainFindBar
+
+      - name: Mac tests that were flaky, 10 runs, no retries
+        run: |
+          scripts/ci-hang-sample.sh xcodebuild test-without-building -project Hashmark.xcodeproj -scheme Hashmark \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -resultBundlePath build/mac-find-reload.xcresult -test-iterations 10 \
+            -only-testing:HashmarkTests/FindHighlightReloadTests \
+            -only-testing:HashmarkTests/FileEncodingTests/testUnencodableTextAsksBeforeConverting
 
       - name: Mac end-to-end tests (the built app, real windows)
         run: |
@@ -201,13 +211,95 @@ jobs:
           test -x build/DerivedData/Build/Products/Direct/Hashmark.app/Contents/Helpers/hashmark
 
       - name: iOS unit tests
+        # A hang must end with its evidence rather than at the job's 60-minute limit; this step
+        # took 8.5 minutes on a healthy runner.
+        timeout-minutes: 25
         run: |
+          mkdir -p build
+          # Evidence, gathered from outside the test process so that it cannot disturb it. Once the
+          # test host is running: the thumbnail extension's timeline (THUMB-TIMING), and every 30 s a
+          # 2 s stack sample of the host's threads from the runner (/usr/bin/sample).
+          ( until pgrep -f 'Hashmark\.app/Hashmark$' >/dev/null; do sleep 2; done
+            xcrun simctl spawn booted log stream --level info --predicate 'subsystem == "com.toddw.Hashmark.Thumbnail"' > build/thumbnail-extension.log 2>&1 &
+            for n in $(seq 1 40); do
+              sleep 30
+              pid=$(pgrep -f 'Hashmark\.app/Hashmark$' | head -1)
+              [ -n "$pid" ] || continue
+              echo "=== sample $n, $(date -u +%H:%M:%S) UTC, pid $pid" >> build/host-samples.txt
+              /usr/bin/sample "$pid" 2 -file build/one-sample.txt >/dev/null 2>&1 && sed -n '/^Call graph:/,/^Total number in stack/p' build/one-sample.txt >> build/host-samples.txt
+            done ) > /dev/null 2>&1 &
           xcodebuild test -project Hashmark.xcodeproj -scheme HashmarkiOS \
             -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/DerivedData \
             -resultBundlePath build/ios-unit.xcresult \
-            -only-testing:HashmarkiOSTests -retry-tests-on-failure -test-iterations 3 \
+            -only-testing:HashmarkiOSTests \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
             -skip-testing:HashmarkiOSTests/ThumbnailMemoryTests/testFilesThumbnailExtensionDrawsAPage \
             -skip-testing:HashmarkiOSTests/ThumbnailMemoryTests/testFilesThumbnailIsRenderedNotPlainText
+
+      - name: Evidence from the iOS unit tests (thumbnail timeline, host stack samples)
+        if: always()
+        run: |
+          echo "--- THUMB-TIMING"; grep -E "THUMB-TIMING" build/thumbnail-extension.log 2>/dev/null | tail -60
+          echo "--- host stack samples (the first 60 lines of each; the test host's threads, sampled from the runner)"
+          [ -f build/host-samples.txt ] && awk '/^=== sample/{n=0} {n++; if (n<=60) print}' build/host-samples.txt | head -900
+          true
+
+      - name: iOS reader and thumbnail tests that were flaky, 10 runs, no retries
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild test-without-building -project Hashmark.xcodeproj -scheme HashmarkiOS \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/DerivedData \
+            -resultBundlePath build/ios-repeat.xcresult -test-iterations 10 \
+            -only-testing:HashmarkiOSTests/ReaderTests/testLoadRemoteImagesKeepsTheReadingPosition \
+            -only-testing:HashmarkiOSTests/ReaderTests/testVideoBesideTheNoteNeedsItsFolderThenPlays \
+            -only-testing:HashmarkiOSTests/ReaderTests/testARestoreLandsWhenThePageGrowsLate \
+            -only-testing:HashmarkiOSTests/ReaderTests/testARestoreLandsWhenAnImageGrowsThePageLate \
+            -only-testing:HashmarkiOSTests/ReaderTests/testARestoreGivesUpWhenThePageNeverGetsTallEnough \
+            -only-testing:HashmarkiOSTests/ReaderTests/testANewerLoadSupersedesTheOlderRestore \
+            -only-testing:HashmarkiOSTests/ReaderTests/testDraggingTheReaderCancelsTheRestore \
+            -only-testing:HashmarkiOSTests/ReaderTests/testTheReloadedPageNeverPaintsAtTheTopWhenThereIsASavedPosition \
+            -only-testing:HashmarkiOSTests/ReaderTests/testTheViewportKeepsOneHeightWhileThePageLoadsAndScrolls \
+            -only-testing:HashmarkiOSTests/ReaderTests/testThePageIsPaddedForTheSafeAreas \
+            -only-testing:HashmarkiOSTests/ReaderTests/testACrashWhileWaitingForThePositionReloadsOnce \
+            -only-testing:HashmarkiOSTests/ReaderTests/testTheSavedPositionIsWhatThePageReportedNotTheOffsetOverAScaleInFlight \
+            -only-testing:HashmarkiOSTests/ThumbnailMemoryTests/testSamplePageDrawsInkInBothAppearances
+
+      # The reader's first page in a fresh process (load request to commit and to finish), with the
+      # test bundle's own warm-up off. A diagnostic, not a check: the numbers go in the log.
+      - name: First-load timing (diagnostic)
+        if: ${{ !cancelled() }}
+        run: |
+          for round in 1 2 3; do
+            env TEST_RUNNER_HASHMARK_FIRST_LOAD_MEASURE=1 TEST_RUNNER_HASHMARK_NO_TEST_WARMUP=1 \
+              xcodebuild test-without-building -project Hashmark.xcodeproj -scheme HashmarkiOS \
+              -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/DerivedData \
+              -resultBundlePath "build/first-load-$round.xcresult" \
+              -only-testing:HashmarkiOSTests/FirstLoadMeasureTests/testFirstLoadTiming 2>&1 | grep -E "FIRST-LOAD-MEASURE|Executed|error:" || true
+          done
+
+      # Light and dark screenshots of the reader (top and end of a note) to check that nothing sits
+      # under the notch, the navigation bar or the home indicator.
+      - name: iOS reader screenshots, light and dark
+        if: ${{ !cancelled() }}
+        run: |
+          rm -rf build/reader-shots && mkdir -p build/reader-shots
+          env TEST_RUNNER_HASHMARK_READER_SHOTS="$PWD/build/reader-shots" \
+            xcodebuild test-without-building -project Hashmark.xcodeproj -scheme HashmarkiOS \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/DerivedData \
+            -resultBundlePath build/reader-shots.xcresult \
+            -only-testing:HashmarkiOSTests/ReaderTests/testReaderScreenshotsInLightAndDark \
+            -only-testing:HashmarkiOSTests/ReaderTests/testReaderScreenshotInLandscape
+          ls -l build/reader-shots
+          test "$(find build/reader-shots -name '*.png' -size +1k | wc -l | tr -d ' ')" = 5
+
+      - name: Keep the reader screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reader-screenshots-${{ github.event.pull_request.head.sha || github.sha }}
+          path: build/reader-shots/*.png
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Keep the test results
         if: failure()
