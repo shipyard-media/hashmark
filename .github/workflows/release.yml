@@ -40,7 +40,7 @@ jobs:
         run: |
           xcodebuild test -project Hashmark.xcodeproj -scheme Hashmark \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
-            -only-testing:HashmarkTests -retry-tests-on-failure -test-iterations 3 \
+            -only-testing:HashmarkTests \
             -skip-testing:HashmarkTests/OpenPerformanceTests
 
   release:
