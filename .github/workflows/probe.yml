@@ -1,0 +1,24 @@
+name: Probe
+on:
+  push:
+    branches: [find-probe, find-probe-after]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe
+        run: |
+          xcodebuild test -project Hashmark.xcodeproj -scheme Hashmark \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -only-testing:HashmarkTests/FindHighlightReloadTests -only-testing:HashmarkTests/WindowIntegrationTests/testLiveModeKeepsTextAndHidesSyntax \
+            -only-testing:HashmarkTests/FindMatchLogicTests \
+            > build.log 2>&1 || true
+          grep -E "PROBE|Test Case .*(passed|failed)|: error:|Executed" build.log | cut -c1-500

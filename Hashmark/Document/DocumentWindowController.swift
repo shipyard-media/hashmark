@@ -1348,6 +1348,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateStatusBar()
         updateWordCountLabel()
         textView.updateFocusDimming()
+        if highlighter.live != nil {
+            let r = window?.firstResponder
+            let d = (r as? NSTextView)?.delegate
+            NSLog("PROBE sel=\(textView.selectedRange()) fr=\(String(describing: r.map { type(of: $0) })) del=\(String(describing: d.map { type(of: $0) })) barVisible=\(editorScrollView.isFindBarVisible) bar=\(editorScrollView.findBarView != nil) inBar=\(window?.focusIsIn(editorScrollView.findBarView) ?? false) finding=\(textView.isPerformingFindAction) skip=\(findIsMovingTheSelection)")
+        }
         if highlighter.live != nil, !findIsMovingTheSelection {
             highlighter.updateReveal(textView.textStorage!, to: textView.selectedRange())
         }
