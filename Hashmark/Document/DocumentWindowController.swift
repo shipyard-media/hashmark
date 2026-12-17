@@ -1360,12 +1360,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// as it is. Revealing the match's line would move its text (by the width of `**` or `# `, or
     /// a link's whole address) after the find bar has marked the match, so the highlights would
     /// sit on the wrong words. The line is revealed once you're back in the text (any caret move,
-    /// or focus coming back to the editor).
+    /// or focus coming back to the editor). With the find bar up, a selection change while the text
+    /// isn't focused is find's: after Return in the bar, focus is often on the window itself.
     private var findIsMovingTheSelection: Bool {
         if textView.isPerformingFindAction { return true }
-        guard editorScrollView.isFindBarVisible, let bar = editorScrollView.findBarView,
-              let window, let responder = window.firstResponder, responder !== window else { return false }
-        return window.focusIsIn(bar)
+        guard editorScrollView.isFindBarVisible, let window else { return false }
+        return window.firstResponder !== textView
     }
 
     func textViewDidBecomeFirstResponder() {
