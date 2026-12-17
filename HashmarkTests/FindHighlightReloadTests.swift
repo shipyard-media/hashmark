@@ -25,6 +25,23 @@ final class FindHighlightReloadTests: XCTestCase {
         return t + "middle needle\n\n" + (1...100).map { "More \($0).\n\n" }.joined() + "last needle\n"
     }()
 
+    /// A match after each kind of formatting: heading, bold, link (its address hidden in Live
+    /// mode), code span and emoji.
+    static let formattedDoc = """
+    # Heading needle
+
+    **bold** and needle
+
+    [a link](https://example.com/a/very/long/address/that/keeps/going/on/and/on) then needle
+
+    `code` needle
+
+    😀 needle
+
+    plain needle
+
+    """
+
     private func open(_ text: String, mode: ViewMode) throws -> (MarkdownDocument, DocumentWindowController, URL) {
         let dir = try makeTempDirectory()
         let url = dir.appendingPathComponent("Find.md")
@@ -304,7 +321,214 @@ final class FindHighlightReloadTests: XCTestCase {
         assertHighlightsCoverMatches(settledSnapshot(controller, matches: 4), matches: 4)
     }
 
+    /// The current-match marker is on match `index`, within a few points.
+    private func assertCurrentMatch(_ s: Snapshot, is index: Int, file: StaticString = #filePath, line: UInt = #line) {
+        guard let current = currentBox(s) else { return XCTFail("no current match is marked: \(s)", file: file, line: line) }
+        guard index < s.matches.count else { return XCTFail("no match \(index): \(s)", file: file, line: line) }
+        let match = s.matches[index]
+        XCTAssertEqual(current.midY, match.midY, accuracy: 4, "the current mark is on match \(index): \(s)", file: file, line: line)
+        XCTAssertEqual(current.minX, match.minX - 2, accuracy: 4, "the current mark is on match \(index): \(s)", file: file, line: line)
+    }
+
+    /// Whether the page is scrolled so that `rect` (page coordinates) is in view.
+    private func isInView(_ rect: CGRect, _ controller: DocumentWindowController) -> Bool {
+        let json = bridge(controller, "return JSON.stringify([window.scrollY, window.innerHeight]);") as? String ?? "[]"
+        let view = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [Double] ?? []
+        guard view.count == 2 else { return false }
+        return rect.minY >= view[0] && rect.maxY <= view[0] + view[1]
+    }
+
+    /// With the page zoomed (the font size setting, or pinching), WebKit reports matches in the
+    /// view's points, not the page's CSS pixels. The current match was marked, and scrolled to,
+    /// where it would be at 100%: off the match, and off screen for a match far down the page.
+    func testPreviewCurrentMatchIsMarkedAndInViewWhenTheFontIsLarger() throws {
+        let (_, controller, _) = try open(Self.longDoc, mode: .preview)
+        controller.preview.webView.pageZoom = 1.5
+        try searchInPreview("needle", controller, returns: 1)
+        let s = settledSnapshot(controller, matches: 3, also: { self.currentMatchIndex($0) == 1 })
+        assertHighlightsCoverMatches(s, matches: 3)
+        assertCurrentMatch(s, is: 1)
+        XCTAssertTrue(isInView(s.matches[1], controller), "the current match is scrolled into view: \(s)")
+    }
+
+    func testPreviewCurrentMatchIsMarkedWhenMagnified() throws {
+        let (_, controller, _) = try open(Self.formattedDoc, mode: .preview)
+        controller.preview.webView.magnification = 1.5
+        try searchInPreview("needle", controller, returns: 3)
+        let s = settledSnapshot(controller, matches: 6, also: { self.currentMatchIndex($0) == 3 })
+        assertHighlightsCoverMatches(s, matches: 6)
+        assertCurrentMatch(s, is: 3)
+    }
+
+    /// Matches after bold, a link, a heading, a code span and an emoji are each marked, and Find
+    /// Next marks each in turn.
+    func testPreviewMarksMatchesAfterFormatting() throws {
+        let (_, controller, _) = try open(Self.formattedDoc, mode: .preview)
+        try searchInPreview("needle", controller)
+        let first = settledSnapshot(controller, matches: 6, also: { self.currentMatchIndex($0) == 0 })
+        assertHighlightsCoverMatches(first, matches: 6)
+        assertCurrentMatch(first, is: 0)
+        let bar = try XCTUnwrap(controller.previewFindBarForTesting)
+        let field = try XCTUnwrap(editableFields(in: bar).first)
+        for index in 1..<6 {
+            field.currentEditor()?.insertNewline(nil)
+            let s = settledSnapshot(controller, matches: 6, also: { self.currentMatchIndex($0) == index })
+            assertCurrentMatch(s, is: index)
+        }
+    }
+
+    /// Ignoring case, WebKit's find also ignores accents ("cafe" finds "Café"). The page found its
+    /// matches without folding accents, so those matches went unmarked, and the current one too.
+    func testPreviewMarksMatchesThatDifferOnlyInAccents() throws {
+        let doc = "# Accents\n\ncafé one\n\nCafe two\n\nCAFÉ three\n\nthen cafe four\n"
+        let (_, controller, _) = try open(doc, mode: .preview)
+        try searchInPreview("cafe", controller)
+        let words = ["café", "Cafe", "CAFÉ", "cafe"]
+        var marked: (boxes: [Box], words: [CGRect]) = ([], [])
+        _ = spin(until: {
+            marked = self.wordsAndBoxes(controller, words: words)
+            return marked.boxes.filter { !$0.current }.count == 4 && marked.boxes.contains { $0.current }
+        }, timeout: 20)
+        let highlights = marked.boxes.filter { !$0.current }
+        XCTAssertEqual(marked.words.count, 4, "the words are in the page")
+        XCTAssertEqual(highlights.count, 4, "one highlight per match: \(marked)")
+        for word in marked.words {
+            XCTAssertTrue(highlights.contains { abs($0.rect.midY - word.midY) < 4 && abs($0.rect.minX - word.minX) < 4 },
+                          "no highlight over the match at \(word): \(marked)")
+        }
+        let current = try XCTUnwrap(marked.boxes.first { $0.current }, "the current match is marked")
+        XCTAssertEqual(current.rect.midY, marked.words[0].midY, accuracy: 4, "the first match, café, is current")
+    }
+
+    /// Where each of `words` (exact text, first occurrence in its own paragraph) is in the page,
+    /// and the highlight boxes.
+    private func wordsAndBoxes(_ controller: DocumentWindowController, words: [String]) -> (boxes: [Box], words: [CGRect]) {
+        let json = bridge(controller, """
+        const words = \(String(data: try! JSONSerialization.data(withJSONObject: words), encoding: .utf8)!);
+        const layer = document.getElementById("mdr-find-layer");
+        const boxes = layer ? [...layer.children].map(b => [b.id === "mdr-find-current", parseFloat(b.style.left),
+          parseFloat(b.style.top), parseFloat(b.style.width), parseFloat(b.style.height)]) : [];
+        const found = [];
+        const paragraphs = [...document.querySelectorAll("#mdr-content p")];
+        for (const word of words) {
+          for (const p of paragraphs) {
+            const node = p.firstChild;
+            if (!node || node.nodeType !== 3 || !node.nodeValue.includes(word)) continue;
+            const i = node.nodeValue.indexOf(word);
+            const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + word.length);
+            const b = r.getBoundingClientRect(); found.push([b.left + window.scrollX, b.top + window.scrollY, b.width, b.height]);
+            break;
+          }
+        }
+        return JSON.stringify({boxes, found});
+        """) as? String ?? "{}"
+        let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+        let boxes = (object["boxes"] as? [[Any]] ?? []).map { row -> Box in
+            let n = row.dropFirst().compactMap { ($0 as? NSNumber)?.doubleValue }
+            return Box(current: (row.first as? Bool) ?? false, rect: CGRect(x: n[0], y: n[1], width: n[2], height: n[3]))
+        }
+        let found = (object["found"] as? [[NSNumber]] ?? []).map {
+            CGRect(x: $0[0].doubleValue, y: $0[1].doubleValue, width: $0[2].doubleValue, height: $0[3].doubleValue)
+        }
+        return (boxes, found)
+    }
+
     // MARK: Editor
+
+    /// Live mode shows a line's markdown syntax while the caret is on it. Find Next moved the
+    /// selection to each match, so the match's line showed its syntax (`# `, `**`, a link's whole
+    /// address) and its text moved after the find bar had marked the match: the highlights sat on
+    /// the wrong words. The text now stays put while find moves the selection.
+    func testLiveModeTextStaysPutWhileFindMovesThroughMatches() throws {
+        let (_, controller, _) = try open(Self.formattedDoc, mode: .live)
+        let window = try XCTUnwrap(controller.window)
+        let tv = controller.textView
+        XCTAssertTrue(window.makeFirstResponder(tv))
+        let text = tv.string as NSString
+        tv.setSelectedRange(NSRange(location: text.length, length: 0)) // on the empty last line
+        spin(for: 0.3)
+        var matches: [NSRange] = []
+        var from = 0
+        while true {
+            let r = text.range(of: "needle", options: [], range: NSRange(location: from, length: text.length - from))
+            guard r.location != NSNotFound else { break }
+            matches.append(r)
+            from = NSMaxRange(r)
+        }
+        XCTAssertEqual(matches.count, 6)
+        func layout() -> [CGRect] {
+            let lm = tv.layoutManager!
+            return matches.map { lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: $0, actualCharacterRange: nil), in: tv.textContainer!) }
+        }
+
+        XCTAssertTrue(findMenu(.showFindInterface, in: window))
+        let bar = try XCTUnwrap(tv.enclosingScrollView?.findBarView)
+        let field = try XCTUnwrap(editableFields(in: bar).first)
+        window.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        field.currentEditor()?.insertText("needle")
+        spin(for: 0.5)
+        let before = layout()
+        var visited = Set<Int>()
+        for step in 0..<matches.count {
+            let previous = tv.selectedRange()
+            field.currentEditor()?.insertNewline(nil)
+            XCTAssertTrue(spin(until: { tv.selectedRange() != previous && matches.contains(tv.selectedRange()) }, timeout: 5),
+                          "Find Next (\(step)) selects the next match: \(tv.selectedRange())")
+            guard let index = matches.firstIndex(of: tv.selectedRange()) else { continue }
+            visited.insert(index)
+            for (i, rect) in layout().enumerated() {
+                XCTAssertEqual(rect.minX, before[i].minX, accuracy: 0.5, "match \(i) stays put when find selects match \(index)")
+                XCTAssertEqual(rect.minY, before[i].minY, accuracy: 0.5, "match \(i) stays put when find selects match \(index)")
+            }
+        }
+        XCTAssertEqual(visited.count, matches.count, "Find Next went through every match")
+
+        // Find Next from the editor itself (⌘G) keeps the text put as well.
+        XCTAssertTrue(window.makeFirstResponder(tv))
+        spin(for: 0.3)
+        let fromEditor = layout()
+        let previous = tv.selectedRange()
+        XCTAssertTrue(findMenu(.nextMatch, in: window))
+        XCTAssertTrue(spin(until: { tv.selectedRange() != previous && matches.contains(tv.selectedRange()) }, timeout: 5),
+                      "⌘G selects the next match: \(tv.selectedRange())")
+        for (i, rect) in layout().enumerated() {
+            XCTAssertEqual(rect.minX, fromEditor[i].minX, accuracy: 0.5, "match \(i) stays put on ⌘G")
+            XCTAssertEqual(rect.minY, fromEditor[i].minY, accuracy: 0.5, "match \(i) stays put on ⌘G")
+        }
+    }
+
+    /// Back in the text, the caret's line shows its syntax again, so it can be edited.
+    func testLiveModeRevealsTheCaretLineWhenFocusComesBackFromFind() throws {
+        let (_, controller, _) = try open(Self.formattedDoc, mode: .live)
+        let window = try XCTUnwrap(controller.window)
+        let tv = controller.textView
+        XCTAssertTrue(window.makeFirstResponder(tv))
+        let text = tv.string as NSString
+        tv.setSelectedRange(NSRange(location: text.length, length: 0))
+        spin(for: 0.3)
+        let bold = text.range(of: "**bold**")
+        func boldMarkersHidden() -> Bool { tv.textStorage!.attribute(.mdrHidden, at: bold.location, effectiveRange: nil) != nil }
+        XCTAssertTrue(boldMarkersHidden(), "the bold line's ** are hidden while the caret is elsewhere")
+
+        XCTAssertTrue(findMenu(.showFindInterface, in: window))
+        let bar = try XCTUnwrap(tv.enclosingScrollView?.findBarView)
+        let field = try XCTUnwrap(editableFields(in: bar).first)
+        window.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        field.currentEditor()?.insertText("needle")
+        let second = text.range(of: "needle", options: [], range: NSRange(location: bold.location, length: text.length - bold.location))
+        for _ in 0..<6 where tv.selectedRange() != second {
+            field.currentEditor()?.insertNewline(nil)
+            spin(for: 0.4)
+        }
+        XCTAssertEqual(tv.selectedRange(), second, "Find Next selects the match after bold")
+        XCTAssertTrue(boldMarkersHidden(), "the syntax stays hidden while find moves the selection")
+
+        XCTAssertTrue(window.makeFirstResponder(tv))
+        XCTAssertTrue(spin(until: { !boldMarkersHidden() }, timeout: 5), "back in the text, the caret's line shows its **")
+    }
+
 
     /// Live reload used to clamp the editor's scroll to 0, but the top of the document is at a
     /// negative offset (under the toolbar, and the editor's find bar when it's open): the first
