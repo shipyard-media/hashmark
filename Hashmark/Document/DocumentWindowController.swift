@@ -1363,9 +1363,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// or focus coming back to the editor).
     private var findIsMovingTheSelection: Bool {
         if textView.isPerformingFindAction { return true }
-        guard editorScrollView.isFindBarVisible, let bar = editorScrollView.findBarView,
-              let window, let responder = window.firstResponder, responder !== window else { return false }
-        return window.focusIsIn(bar)
+        guard editorScrollView.isFindBarVisible, let window else { return false }
+        return window.firstResponder !== textView
     }
 
     func textViewDidBecomeFirstResponder() {
