@@ -13,14 +13,15 @@ enum FindMatching: Int {
 /// picks the current one: the new match nearest to where the old current match was, mapped
 /// through the change.
 enum FindMatchLogic {
-    /// Non-overlapping matches of `query` in `text`, in order (UTF-16 ranges).
+    /// Non-overlapping matches of `query` in `text`, in order (UTF-16 ranges). Ignoring case also
+    /// ignores accents, as WebKit's find does ("cafe" finds "Café").
     static func matches(in text: NSString, query: String, caseInsensitive: Bool, matching: FindMatching) -> [NSRange] {
         let q = query as NSString
-        guard q.length > 0, text.length >= q.length else { return [] }
-        let options: NSString.CompareOptions = caseInsensitive ? [.caseInsensitive] : []
+        guard q.length > 0 else { return [] }
+        let options: NSString.CompareOptions = caseInsensitive ? [.caseInsensitive, .diacriticInsensitive] : []
         var result: [NSRange] = []
         var location = 0
-        while location + q.length <= text.length {
+        while location < text.length {
             let found = text.range(of: query, options: options, range: NSRange(location: location, length: text.length - location))
             guard found.location != NSNotFound else { break }
             if accepts(found, in: text, matching: matching) { result.append(found) }
