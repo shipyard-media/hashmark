@@ -458,50 +458,49 @@ final class IPadEditorScreenshotTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
-    /// Portrait and landscape are separate tests, each with its own 240 s allowance. One test that
-    /// launched four times (both orientations, light and dark, and each again with the keyboard up)
-    /// crossed that allowance during the fourth launch, and terminating the app then failed
-    /// (run 50423912088).
-    func testCaptureTheEditorPortrait() throws { try capture(.portrait, "portrait") }
-    func testCaptureTheEditorLandscape() throws { try capture(.landscapeLeft, "landscape") }
+    /// One launch per test, each with its own 240 s allowance. The four shots (and the four with the
+    /// keyboard up) keep the same file names. One test that launched four times crossed the allowance
+    /// during the fourth launch, and terminating the app then failed (run 50423912088).
+    func testCaptureTheEditorPortraitLight() throws { try capture(.portrait, "portrait", "light") }
+    func testCaptureTheEditorPortraitDark() throws { try capture(.portrait, "portrait", "dark") }
+    func testCaptureTheEditorLandscapeLight() throws { try capture(.landscapeLeft, "landscape", "light") }
+    func testCaptureTheEditorLandscapeDark() throws { try capture(.landscapeLeft, "landscape", "dark") }
 
-    private func capture(_ orientation: UIDeviceOrientation, _ label: String) throws {
-        for appearance in ["light", "dark"] {
-            XCUIDevice.shared.orientation = orientation
-            let app = XCUIApplication()
-            app.launchEnvironment["HASHMARK_UITEST_SAMPLE"] = "1"
-            app.launchEnvironment["HASHMARK_UITEST_MODE"] = "split"
-            app.launchEnvironment["HASHMARK_UITEST_APPEARANCE"] = appearance
-            app.launchEnvironment["HASHMARK_UITEST_FORMATTING_BAR"] = "1"
-            app.launch()
-            let window = app.windows.firstMatch
-            XCTAssertTrue(window.waitForExistence(timeout: 10))
-            let editor = app.textViews["editor.text"], page = app.webViews["reader.page"]
-            XCTAssertTrue(editor.waitForExistence(timeout: 60))
-            XCTAssertTrue(page.staticTexts["Tidepool"].waitForExistence(timeout: 60))
-            // The reader sets the page's value to "loaded" in didFinish: its fonts and images are in.
-            let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "loaded"), object: page)
-            XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 60), .completed, "the preview finished loading")
-            if orientation == .portrait {
-                XCTAssertLessThan(window.frame.width, window.frame.height, "portrait")
-            } else {
-                XCTAssertGreaterThan(window.frame.width, window.frame.height, "landscape")
-            }
-            try save(name: "ipad-editor-\(label)-\(appearance)", landscape: orientation != .portrait)
-
-            // Editing: the formatting bar and, when the simulator shows one, the keyboard. The
-            // panes end at the keyboard, so neither covers the text.
-            editor.tap()
-            XCTAssertTrue(app.buttons["format.bold"].waitForExistence(timeout: 10), "the formatting bar")
-            let keyboard = app.keyboards.firstMatch
-            if keyboard.waitForExistence(timeout: 5) {
-                let clear = NSPredicate { _, _ in editor.frame.maxY <= keyboard.frame.minY + 1 && page.frame.maxY <= keyboard.frame.minY + 1 }
-                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: clear, object: nil)], timeout: 10), .completed,
-                               "the panes end at the keyboard: editor \(editor.frame), preview \(page.frame), keyboard \(keyboard.frame)")
-            }
-            try save(name: "ipad-editor-\(label)-\(appearance)-editing", landscape: orientation != .portrait)
-            app.terminate()
+    private func capture(_ orientation: UIDeviceOrientation, _ label: String, _ appearance: String) throws {
+        XCUIDevice.shared.orientation = orientation
+        let app = XCUIApplication()
+        app.launchEnvironment["HASHMARK_UITEST_SAMPLE"] = "1"
+        app.launchEnvironment["HASHMARK_UITEST_MODE"] = "split"
+        app.launchEnvironment["HASHMARK_UITEST_APPEARANCE"] = appearance
+        app.launchEnvironment["HASHMARK_UITEST_FORMATTING_BAR"] = "1"
+        app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let editor = app.textViews["editor.text"], page = app.webViews["reader.page"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 60))
+        XCTAssertTrue(page.staticTexts["Tidepool"].waitForExistence(timeout: 60))
+        // The reader sets the page's value to "loaded" in didFinish: its fonts and images are in.
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "loaded"), object: page)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 60), .completed, "the preview finished loading")
+        if orientation == .portrait {
+            XCTAssertLessThan(window.frame.width, window.frame.height, "portrait")
+        } else {
+            XCTAssertGreaterThan(window.frame.width, window.frame.height, "landscape")
         }
+        try save(name: "ipad-editor-\(label)-\(appearance)", landscape: orientation != .portrait)
+
+        // Editing: the formatting bar and, when the simulator shows one, the keyboard. The
+        // panes end at the keyboard, so neither covers the text.
+        editor.tap()
+        XCTAssertTrue(app.buttons["format.bold"].waitForExistence(timeout: 10), "the formatting bar")
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.waitForExistence(timeout: 5) {
+            let clear = NSPredicate { _, _ in editor.frame.maxY <= keyboard.frame.minY + 1 && page.frame.maxY <= keyboard.frame.minY + 1 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: clear, object: nil)], timeout: 10), .completed,
+                           "the panes end at the keyboard: editor \(editor.frame), preview \(page.frame), keyboard \(keyboard.frame)")
+        }
+        try save(name: "ipad-editor-\(label)-\(appearance)-editing", landscape: orientation != .portrait)
+        app.terminate()
     }
 
     /// The screen's capture in landscape is stored in the display's portrait pixels, with the

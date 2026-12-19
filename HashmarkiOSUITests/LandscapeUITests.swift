@@ -25,58 +25,60 @@ final class LandscapeUITests: XCTestCase {
         return app
     }
 
-    /// Light and dark are separate tests, each with its own 240 s allowance. One test that launched
-    /// six times finished every check and then passed the allowance while tearDown rotated back to
-    /// portrait (run 50423912088).
-    func testEveryModeInLandscapeLight() throws { try everyMode(appearance: "light") }
-    func testEveryModeInLandscapeDark() throws { try everyMode(appearance: "dark") }
+    /// One launch per test, each with its own 240 s allowance. tearDown puts the device back in
+    /// portrait. One test that launched six times finished every check and then passed the allowance
+    /// while tearDown rotated back to portrait (run 50423912088).
+    func testEditInLandscapeLight() throws { try oneMode("edit", appearance: "light") }
+    func testSplitInLandscapeLight() throws { try oneMode("split", appearance: "light") }
+    func testPreviewInLandscapeLight() throws { try oneMode("preview", appearance: "light") }
+    func testEditInLandscapeDark() throws { try oneMode("edit", appearance: "dark") }
+    func testSplitInLandscapeDark() throws { try oneMode("split", appearance: "dark") }
+    func testPreviewInLandscapeDark() throws { try oneMode("preview", appearance: "dark") }
 
-    private func everyMode(appearance: String) throws {
+    private func oneMode(_ mode: String, appearance: String) throws {
         // Split too on iPhone: a Pro Max is regular width in landscape (a smaller iPhone shows it as Edit).
-        for mode in ["edit", "split", "preview"] {
-                let app = launch(mode: mode, appearance: appearance)
-                let window = app.windows.firstMatch
-                XCTAssertTrue(window.waitForExistence(timeout: 10))
-                XCTAssertGreaterThan(window.frame.width, window.frame.height, "landscape")
-                let editor = app.textViews["editor.text"], page = app.webViews["reader.page"]
-                if mode == "split", !isPad {
-                    XCTAssertTrue(editor.waitForExistence(timeout: 20))
-                    if !app.segmentedControls["document.mode"].exists {
-                        XCTAssertFalse(page.exists, "no room for Split: the editor alone")
-                        app.terminate()
-                        continue
-                    }
-                }
-                if mode != "preview" {
-                    XCTAssertTrue(editor.waitForExistence(timeout: 20))
-                    XCTAssertGreaterThanOrEqual(editor.frame.minX, window.frame.minX)
-                    XCTAssertLessThanOrEqual(editor.frame.maxX, window.frame.maxX + 1)
-                }
-                if mode != "edit" {
-                    XCTAssertTrue(page.staticTexts["Tidepool"].waitForExistence(timeout: 20))
-                    XCTAssertLessThanOrEqual(page.frame.maxX, window.frame.maxX + 1)
-                    // The page's text clears the screen's rounded corners and the notch side.
-                    let heading = page.staticTexts["Tidepool"].firstMatch
-                    XCTAssertGreaterThanOrEqual(heading.frame.minX - page.frame.minX, 15.5, "page text margin (16 pt, give or take a sub-pixel)")
-                }
-                if mode == "split" {
-                    XCTAssertLessThanOrEqual(editor.frame.maxX, page.frame.minX + 1, "side by side")
-                    XCTAssertEqual(editor.frame.width, page.frame.width, accuracy: 2, "even halves")
-                }
-                try save(app, name: "\(isPad ? "ipad" : "iphone")-landscape-\(mode)-\(appearance)")
-                if mode == "edit" {
-                    editor.tap()
-                    let bar = app.buttons["format.bold"]
-                    XCTAssertTrue(bar.waitForExistence(timeout: 5), "the formatting bar")
-                    try save(app, name: "\(isPad ? "ipad" : "iphone")-landscape-editing-\(appearance)")
-                    if !isPad {
-                        XCTAssertLessThanOrEqual(bar.frame.height, 37, "a compact row in landscape")
-                        XCTAssertGreaterThanOrEqual(app.buttons["format.undo"].frame.minX, window.frame.minX, "clear of the notch")
-                        XCTAssertLessThanOrEqual(app.buttons["format.hideKeyboard"].frame.maxX, window.frame.maxX)
-                    }
-                }
+        let app = launch(mode: mode, appearance: appearance)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(window.frame.width, window.frame.height, "landscape")
+        let editor = app.textViews["editor.text"], page = app.webViews["reader.page"]
+        if mode == "split", !isPad {
+            XCTAssertTrue(editor.waitForExistence(timeout: 20))
+            if !app.segmentedControls["document.mode"].exists {
+                XCTAssertFalse(page.exists, "no room for Split: the editor alone")
                 app.terminate()
+                return
             }
+        }
+        if mode != "preview" {
+            XCTAssertTrue(editor.waitForExistence(timeout: 20))
+            XCTAssertGreaterThanOrEqual(editor.frame.minX, window.frame.minX)
+            XCTAssertLessThanOrEqual(editor.frame.maxX, window.frame.maxX + 1)
+        }
+        if mode != "edit" {
+            XCTAssertTrue(page.staticTexts["Tidepool"].waitForExistence(timeout: 20))
+            XCTAssertLessThanOrEqual(page.frame.maxX, window.frame.maxX + 1)
+            // The page's text clears the screen's rounded corners and the notch side.
+            let heading = page.staticTexts["Tidepool"].firstMatch
+            XCTAssertGreaterThanOrEqual(heading.frame.minX - page.frame.minX, 15.5, "page text margin (16 pt, give or take a sub-pixel)")
+        }
+        if mode == "split" {
+            XCTAssertLessThanOrEqual(editor.frame.maxX, page.frame.minX + 1, "side by side")
+            XCTAssertEqual(editor.frame.width, page.frame.width, accuracy: 2, "even halves")
+        }
+        try save(app, name: "\(isPad ? "ipad" : "iphone")-landscape-\(mode)-\(appearance)")
+        if mode == "edit" {
+            editor.tap()
+            let bar = app.buttons["format.bold"]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5), "the formatting bar")
+            try save(app, name: "\(isPad ? "ipad" : "iphone")-landscape-editing-\(appearance)")
+            if !isPad {
+                XCTAssertLessThanOrEqual(bar.frame.height, 37, "a compact row in landscape")
+                XCTAssertGreaterThanOrEqual(app.buttons["format.undo"].frame.minX, window.frame.minX, "clear of the notch")
+                XCTAssertLessThanOrEqual(app.buttons["format.hideKeyboard"].frame.maxX, window.frame.maxX)
+            }
+        }
+        app.terminate()
     }
 
     private func save(_ app: XCUIApplication, name: String) throws {

@@ -301,9 +301,9 @@ jobs:
     # In four shards that run side by side, each building for itself: in one job the build (about
     # 12 minutes) and the tests (about 33) ran past the step's 40-minute limit. Every test is in
     # exactly one shard; a new IPadEditorEndToEndTests test lands in end-to-end-2.
-    # The screenshot and landscape checks are split by orientation and by appearance, so each test
-    # stays inside the 240 s execution allowance (a slow simulator's accessibility snapshots made
-    # the combined tests cross it, run 50423912088).
+    # Each screenshot test is one orientation and appearance, and each landscape test is one mode
+    # and appearance: one launch, well inside the 240 s execution allowance. Four and six launches
+    # in one test crossed it on a slow simulator (run 50423912088). The allowance is unchanged.
     runs-on: xcode-27
     timeout-minutes: 45
     strategy:
