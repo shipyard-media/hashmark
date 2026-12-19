@@ -85,8 +85,8 @@ targets:
         PRODUCT_NAME: HashmarkCore
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Hashmark
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "4"
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         INSTALL_PATH: "@rpath"
@@ -168,8 +168,8 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Hashmark/Resources/Hashmark.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         HASHMARK_EMBED_CLI: "NO"
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "4"
         GENERATE_INFOPLIST_FILE: NO
       configs:
         Debug:
@@ -231,8 +231,8 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: "@executable_path/../../../../Frameworks"
         INFOPLIST_FILE: HashmarkQuickLook/Info.plist
         CODE_SIGN_ENTITLEMENTS: HashmarkQuickLook/QuickLook.entitlements
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "4"
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
   HashmarkThumbnail:
@@ -253,8 +253,8 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: "@executable_path/../../../../Frameworks"
         INFOPLIST_FILE: HashmarkThumbnail/Info.plist
         CODE_SIGN_ENTITLEMENTS: HashmarkThumbnail/Thumbnail.entitlements
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "4"
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
   HashmarkBench:
@@ -357,8 +357,8 @@ targets:
         PRODUCT_NAME: HashmarkCore
         PRODUCT_MODULE_NAME: HashmarkCore
         GENERATE_INFOPLIST_FILE: YES
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "4"
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -380,13 +380,13 @@ targets:
         PRODUCT_NAME: HashmarkiOSThumbnail
         LD_RUNPATH_SEARCH_PATHS: "@executable_path/../../Frameworks"
         INFOPLIST_FILE: HashmarkiOSThumbnail/Info.plist
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "4"
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-  # The iPhone and iPad reader: the same bundle id as the Mac app (one universal purchase).
+  # The iPhone and iPad editor and reader: the same bundle id as the Mac app (one universal purchase).
   HashmarkiOS:
     type: application
     platform: iOS
@@ -396,6 +396,10 @@ targets:
       # images next to the document) and the hidden Mermaid renderer.
       - path: Hashmark/Preview/PreviewSchemeHandler.swift
       - path: Hashmark/Preview/MermaidRenderer.swift
+      # The Mac editor's Markdown highlighter and the indexes it keeps (AppKit parts are macOS-only).
+      - path: Hashmark/Editor/MarkdownHighlighter.swift
+      - path: Hashmark/Editor/CodeBlockIndex.swift
+      - path: Hashmark/Editor/LineIndex.swift
       - path: HashmarkiOS/Localizable.xcstrings
         buildPhase: resources
       - path: HashmarkiOS/InfoPlist.xcstrings
@@ -435,7 +439,7 @@ targets:
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         CFBundleDocumentTypes:
           - CFBundleTypeName: Markdown Document
-            CFBundleTypeRole: Viewer
+            CFBundleTypeRole: Editor
             LSHandlerRank: Default
             LSItemContentTypes: [net.daringfireball.markdown]
         UTImportedTypeDeclarations:
@@ -450,8 +454,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.toddw.Hashmark
         PRODUCT_NAME: Hashmark
         PRODUCT_MODULE_NAME: HashmarkReader
-        MARKETING_VERSION: "1.0.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.1"
+        CURRENT_PROJECT_VERSION: "4"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

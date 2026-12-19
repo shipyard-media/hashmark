@@ -112,6 +112,10 @@ final class IOSPageSnapshotter: NSObject, WKNavigationDelegate {
     private let webView: WKWebView
     private let snapshotWidth: CGFloat
     private var completion: ((UIImage?) -> Void)?
+    /// Bumped each time the draw budget is armed, so a timer from an earlier budget does nothing.
+    private var drawGeneration = 0
+    /// `didFinish` has asked WebKit for the image. The draw budget no longer applies.
+    private var snapshotStarted = false
 
     static func snapshot(html: String, size: CGSize, scale: CGFloat, appearance: UIUserInterfaceStyle, completion: @escaping (UIImage?) -> Void) {
         guard size.width > 0, size.height > 0, scale > 0 else { completion(nil); return }
@@ -130,7 +134,8 @@ final class IOSPageSnapshotter: NSObject, WKNavigationDelegate {
         snapshotter.webView.loadHTMLString(page, baseURL: nil)
         // The four seconds a page gets start when it commits (see `didCommit`): launching the web
         // content process comes first, and takes a second or two (4 to 40 on a loaded runner), which
-        // is not the page hanging. This only stops a launch that never ends.
+        // is not the page hanging. This stops a launch that never ends, and a snapshot that never
+        // calls back after the draw budget has been re-armed.
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak snapshotter] in snapshotter?.finish(nil) }
     }
 
@@ -148,12 +153,30 @@ final class IOSPageSnapshotter: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
     }
 
-    /// The page has started to arrive: from here it has four seconds to draw and be snapshotted.
+    /// The page has started to arrive: from here it has four seconds of main-queue time to draw
+    /// and be snapshotted. A timer that runs long after it was due means the queue was stalled,
+    /// not that the page hung, so the four seconds start again (run 50433633051: the queue was
+    /// 8 s late and the overdue timer returned no image before the snapshot could).
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.finish(nil) }
+        armDrawDeadline()
+    }
+
+    private func armDrawDeadline() {
+        drawGeneration += 1
+        let generation = drawGeneration
+        let due = ProcessInfo.processInfo.systemUptime + 4
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, self.completion != nil, self.drawGeneration == generation, !self.snapshotStarted else { return }
+            if ProcessInfo.processInfo.systemUptime - due > 0.5 {
+                self.armDrawDeadline()
+                return
+            }
+            self.finish(nil)
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        snapshotStarted = true
         let config = WKSnapshotConfiguration()
         config.rect = webView.bounds
         config.snapshotWidth = NSNumber(value: Double(snapshotWidth))

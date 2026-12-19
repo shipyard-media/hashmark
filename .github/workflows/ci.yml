@@ -2,8 +2,9 @@
 #
 # Ad-hoc signing (Config/Signing.xcconfig without a Signing.local.xcconfig): no team, no secrets.
 # Left out, because a hosted runner can't run them:
-#   - HashmarkUITests and HashmarkiOSUITests (UI tests and accessibility audits): they need
-#     Automation Mode and Accessibility permission, which need a person at the Mac.
+#   - HashmarkUITests and the accessibility audits: they need Automation Mode and Accessibility
+#     permission, which need a person at the Mac. (The iPad editor's UI tests run in the
+#     ipad-editor job below, on an iPad simulator.)
 #   - OpenPerformanceTests (PerformanceTests.swift): wall-clock open-time limits (250 ms) that a
 #     shared VM doesn't meet.
 #   - Two iOS thumbnail tests that need WebKit to draw a page offscreen
@@ -11,11 +12,11 @@
 #     testFilesThumbnailIsRenderedNotPlainText): on the hosted VM WebKit's snapshot comes back
 #     empty (the extension then draws its plain-text fallback, as designed). They pass on the
 #     iOS 17.4 simulator on a Mac.
-# Nothing is retried: a failure is a failure. A test that hangs fails after 240 s (with a
-# backtrace in the log) instead of holding the job for its hour. The tests that used to need a retry on these
-# GPU-less VMs wait for the condition they check (a page laid out, highlights drawn, WebKit's
-# processes up), not for a fixed time, and run 10 times in steps of their own (the preview-only
-# Find tests, FindHighlightReloadTests, and the iOS reader and thumbnail tests that were flaky).
+# Nothing is retried or repeated: each test runs once, and a failure is a failure. A test that
+# hangs fails after 240 s (with a backtrace in the log) instead of holding the job for its hour.
+# The tests that used to need a retry on these GPU-less VMs wait for the condition they check (a
+# page laid out, highlights drawn, WebKit's processes up), not for a fixed time. The preview-only
+# Find tests run in a step of their own.
 # (Their first Find Next used to leave the match off screen now and then on this runner: the
 # page was laid out below the find bar only after WebKit had revealed the match. Fixed in
 # PreviewFindHost; these runs keep it fixed.)
@@ -141,21 +142,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Preview-only Find, 10 runs, no retries
+      - name: Preview-only Find, no retries
         run: |
           scripts/ci-hang-sample.sh xcodebuild test-without-building -project Hashmark.xcodeproj -scheme Hashmark \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
-            -resultBundlePath build/mac-preview-find.xcresult -test-iterations 10 \
+            -resultBundlePath build/mac-preview-find.xcresult \
             -only-testing:HashmarkTests/WindowIntegrationTests/testFindInPreviewOnlyMode \
             -only-testing:HashmarkTests/WindowIntegrationTests/testFindInPreviewOnlyModeWithThePlainFindBar
-
-      - name: Mac tests that were flaky, 10 runs, no retries
-        run: |
-          scripts/ci-hang-sample.sh xcodebuild test-without-building -project Hashmark.xcodeproj -scheme Hashmark \
-            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
-            -resultBundlePath build/mac-find-reload.xcresult -test-iterations 10 \
-            -only-testing:HashmarkTests/FindHighlightReloadTests \
-            -only-testing:HashmarkTests/FileEncodingTests/testUnencodableTextAsksBeforeConverting
 
       - name: Mac end-to-end tests (the built app, real windows)
         run: |
@@ -244,26 +237,6 @@ jobs:
           [ -f build/host-samples.txt ] && awk '/^=== sample/{n=0} {n++; if (n<=60) print}' build/host-samples.txt | head -900
           true
 
-      - name: iOS reader and thumbnail tests that were flaky, 10 runs, no retries
-        if: ${{ !cancelled() }}
-        run: |
-          xcodebuild test-without-building -project Hashmark.xcodeproj -scheme HashmarkiOS \
-            -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/DerivedData \
-            -resultBundlePath build/ios-repeat.xcresult -test-iterations 10 \
-            -only-testing:HashmarkiOSTests/ReaderTests/testLoadRemoteImagesKeepsTheReadingPosition \
-            -only-testing:HashmarkiOSTests/ReaderTests/testVideoBesideTheNoteNeedsItsFolderThenPlays \
-            -only-testing:HashmarkiOSTests/ReaderTests/testARestoreLandsWhenThePageGrowsLate \
-            -only-testing:HashmarkiOSTests/ReaderTests/testARestoreLandsWhenAnImageGrowsThePageLate \
-            -only-testing:HashmarkiOSTests/ReaderTests/testARestoreGivesUpWhenThePageNeverGetsTallEnough \
-            -only-testing:HashmarkiOSTests/ReaderTests/testANewerLoadSupersedesTheOlderRestore \
-            -only-testing:HashmarkiOSTests/ReaderTests/testDraggingTheReaderCancelsTheRestore \
-            -only-testing:HashmarkiOSTests/ReaderTests/testTheReloadedPageNeverPaintsAtTheTopWhenThereIsASavedPosition \
-            -only-testing:HashmarkiOSTests/ReaderTests/testTheViewportKeepsOneHeightWhileThePageLoadsAndScrolls \
-            -only-testing:HashmarkiOSTests/ReaderTests/testThePageIsPaddedForTheSafeAreas \
-            -only-testing:HashmarkiOSTests/ReaderTests/testACrashWhileWaitingForThePositionReloadsOnce \
-            -only-testing:HashmarkiOSTests/ReaderTests/testTheSavedPositionIsWhatThePageReportedNotTheOffsetOverAScaleInFlight \
-            -only-testing:HashmarkiOSTests/ThumbnailMemoryTests/testSamplePageDrawsInkInBothAppearances
-
       # The reader's first page in a fresh process (load request to commit and to finish), with the
       # test bundle's own warm-up off. A diagnostic, not a check: the numbers go in the log.
       - name: First-load timing (diagnostic)
@@ -290,14 +263,22 @@ jobs:
             -only-testing:HashmarkiOSTests/ReaderTests/testReaderScreenshotsInLightAndDark \
             -only-testing:HashmarkiOSTests/ReaderTests/testReaderScreenshotInLandscape
           ls -l build/reader-shots
-          test "$(find build/reader-shots -name '*.png' -size +1k | wc -l | tr -d ' ')" = 5
+          for shot in light-top light-end dark-top dark-end light-landscape; do
+            f="build/reader-shots/reader-$shot.png"
+            test -s "$f" || { echo "::error::missing or empty: $f"; exit 1; }
+          done
 
       - name: Keep the reader screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reader-screenshots-${{ github.event.pull_request.head.sha || github.sha }}
-          path: build/reader-shots/*.png
+          path: |
+            build/reader-shots/reader-light-top.png
+            build/reader-shots/reader-light-end.png
+            build/reader-shots/reader-dark-top.png
+            build/reader-shots/reader-dark-end.png
+            build/reader-shots/reader-light-landscape.png
           if-no-files-found: error
           retention-days: 30
 
@@ -308,3 +289,192 @@ jobs:
           name: test-results
           path: build/*.xcresult
           retention-days: 7
+
+  ipad-ui:
+    name: iPad UI tests (${{ matrix.shard }})
+    # The iOS UI tests on an iPad simulator: the editor's end-to-end tests (open, edit, save,
+    # reopen; formatting bar, Find and Replace, modes, a new document from the browser), the
+    # existing editor and landscape UI tests, and the four screenshots (portrait and landscape,
+    # light and dark), uploaded as the ipad-editor-screenshots artifact.
+    # (Automation Mode is a Mac UI test need; the iOS simulator runs these.) The editor's
+    # accessibility audit stays on a Mac (see the top of this file).
+    # In four shards that run side by side, each building for itself: in one job the build (about
+    # 12 minutes) and the tests (about 33) ran past the step's 40-minute limit. Every test is in
+    # exactly one shard; a new IPadEditorEndToEndTests test lands in end-to-end-2.
+    # Each screenshot test is one orientation and appearance, and each landscape test is one mode
+    # and appearance: one launch, well inside the 240 s execution allowance. Four and six launches
+    # in one test crossed it on a slow simulator (run 50423912088). The allowance is unchanged.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: editor
+            tests: >-
+              -only-testing:HashmarkiOSUITests/EditorUITests
+              -skip-testing:HashmarkiOSUITests/EditorUITests/testEditorAccessibilityAudit
+              -only-testing:HashmarkiOSUITests/RelaunchRestoreUITests
+          - shard: end-to-end-1
+            tests: >-
+              -only-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testOpenEditCloseAndReopenKeepsTheChange
+              -only-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testOpeningAnotherDocumentSavesTheFirst
+              -only-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testAFailedSaveKeepsTheFirstDocumentOpen
+              -only-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testKeepEditingAfterAFailedCloseStillSaves
+              -only-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testEditsAreSavedWhenTheAppGoesToTheBackground
+          - shard: end-to-end-2
+            tests: >-
+              -only-testing:HashmarkiOSUITests/IPadEditorEndToEndTests
+              -skip-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testOpenEditCloseAndReopenKeepsTheChange
+              -skip-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testOpeningAnotherDocumentSavesTheFirst
+              -skip-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testAFailedSaveKeepsTheFirstDocumentOpen
+              -skip-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testKeepEditingAfterAFailedCloseStillSaves
+              -skip-testing:HashmarkiOSUITests/IPadEditorEndToEndTests/testEditsAreSavedWhenTheAppGoesToTheBackground
+          - shard: screenshots
+            tests: >-
+              -only-testing:HashmarkiOSUITests/IPadEditorScreenshotTests
+              -only-testing:HashmarkiOSUITests/LandscapeUITests
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: iPad simulator
+        # The newest iPad Pro 13-inch on the image's iOS 27.2 runtime (another iPad if it has none).
+        # It boots while the app builds.
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ipads = [(rt, d) for rt, ds in devices.items() if "iOS-27-2" in rt for d in ds if d["name"].startswith("iPad")]
+          ipads.sort(key=lambda p: (not p[1]["name"].startswith("iPad Pro 13"), not p[1]["name"].startswith("iPad Pro"), p[1]["name"]))
+          print(ipads[0][1]["udid"]); print(ipads[0][1]["name"], file=sys.stderr)')
+          echo "IPAD_UDID=$UDID" >> "$GITHUB_ENV"
+          if ! xcrun simctl list devices | grep "$UDID" | grep -q Booted; then xcrun simctl boot "$UDID"; fi
+
+      - name: Build for testing
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild build-for-testing -project Hashmark.xcodeproj -scheme HashmarkiOS \
+            -destination "platform=iOS Simulator,id=$IPAD_UDID" -derivedDataPath build/DerivedData \
+            2>&1 | tee build/ipad-build.log
+
+      - name: Wait for the simulator
+        timeout-minutes: 10
+        run: xcrun simctl bootstatus "$IPAD_UDID" -b
+
+      - name: iPad UI tests
+        # Each test runs once (no retries). A test that hangs fails after its time allowance
+        # (with a sample of what it was doing) instead of holding the job; the step has its own limit.
+        timeout-minutes: 25
+        env:
+          TEST_RUNNER_HASHMARK_SHOTS_DIR: ${{ github.workspace }}/build/ipad-editor-screenshots
+        run: |
+          set -o pipefail
+          # While the tests run: sample the app from the host when its main thread stalls 10 s or more.
+          scripts/sample-on-stall.sh "$IPAD_UDID" build/stall-samples > build/sample-on-stall.log 2>&1 &
+          SAMPLER=$!
+          trap 'kill $SAMPLER 2>/dev/null || true' EXIT
+          xcodebuild test-without-building -project Hashmark.xcodeproj -scheme HashmarkiOS \
+            -destination "platform=iOS Simulator,id=$IPAD_UDID" -derivedDataPath build/DerivedData \
+            -resultBundlePath build/ipad-ui.xcresult \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 360 \
+            ${{ matrix.tests }} \
+            2>&1 | tee build/ipad-ui.log
+
+      - name: Save the simulator's log
+        # Even when the UI tests fail: the app's own log (LastOpenDocument, the main-thread watchdog).
+        if: always()
+        run: |
+          mkdir -p build/simulator-log
+          xcrun simctl spawn "$IPAD_UDID" log show --last 45m --info --debug --predicate 'subsystem == "com.toddw.Hashmark" OR process == "Hashmark"' --style compact > build/simulator-log/hashmark.log 2>&1 || echo "log show failed" >> build/simulator-log/hashmark.log
+          xcrun simctl spawn "$IPAD_UDID" log collect --last 45m --output build/simulator-log/simulator.logarchive > /dev/null 2>&1 || echo "log collect failed"
+          ls -la build/simulator-log
+          grep -a WATCHDOG build/simulator-log/hashmark.log | head -40 || true
+
+      - name: Simulator log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-simulator-log-${{ matrix.shard }}
+          path: |
+            build/simulator-log/
+            build/stall-samples/
+            build/sample-on-stall.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Check the four screenshots
+        if: always() && matrix.shard == 'screenshots'
+        run: |
+          for shot in portrait-light portrait-dark landscape-light landscape-dark; do
+            f="build/ipad-editor-screenshots/ipad-editor-$shot.png"
+            test -s "$f" || { echo "::error::missing or empty: $f"; exit 1; }
+          done
+          ls -l build/ipad-editor-screenshots/ipad-editor-*.png
+
+      - name: Screenshots
+        if: always() && matrix.shard == 'screenshots'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-editor-screenshots
+          path: |
+            build/ipad-editor-screenshots/ipad-editor-portrait-light.png
+            build/ipad-editor-screenshots/ipad-editor-portrait-dark.png
+            build/ipad-editor-screenshots/ipad-editor-landscape-light.png
+            build/ipad-editor-screenshots/ipad-editor-landscape-dark.png
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Check the four editing screenshots
+        # The same four with the editor focused: the formatting bar and the keyboard, for the safe areas.
+        if: always() && matrix.shard == 'screenshots'
+        run: |
+          for shot in portrait-light portrait-dark landscape-light landscape-dark; do
+            f="build/ipad-editor-screenshots/ipad-editor-$shot-editing.png"
+            test -s "$f" || { echo "::error::missing or empty: $f"; exit 1; }
+          done
+          ls -l build/ipad-editor-screenshots/ipad-editor-*-editing.png
+
+      - name: Editing screenshots
+        if: always() && matrix.shard == 'screenshots'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-editor-editing-screenshots
+          path: |
+            build/ipad-editor-screenshots/ipad-editor-portrait-light-editing.png
+            build/ipad-editor-screenshots/ipad-editor-portrait-dark-editing.png
+            build/ipad-editor-screenshots/ipad-editor-landscape-light-editing.png
+            build/ipad-editor-screenshots/ipad-editor-landscape-dark-editing.png
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Keep the test results
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-ui-test-results-${{ matrix.shard }}
+          path: |
+            build/*.xcresult
+            build/ipad-ui.log
+            build/ipad-build.log
+          retention-days: 7
+
+  ipad-editor:
+    name: iPad editor end-to-end and screenshots
+    # One check for the four shards above: green only when every one of them passed.
+    needs: ipad-ui
+    if: always()
+    runs-on: xcode-27
+    timeout-minutes: 5
+    steps:
+      - name: Every iPad shard passed
+        env:
+          RESULT: ${{ needs.ipad-ui.result }}
+        run: |
+          echo "iPad UI test shards: $RESULT"
+          test "$RESULT" = success

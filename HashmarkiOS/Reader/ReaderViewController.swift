@@ -3,23 +3,59 @@ import UIKit
 import UniformTypeIdentifiers
 import WebKit
 
-/// One document, rendered. Page JavaScript is off; the page can load nothing from the network
-/// unless remote images are turned on (its Content-Security-Policy), and links open outside.
-final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocumentPickerDelegate {
+/// One document: its Markdown source in the editor, its rendered preview, or both side by side
+/// (Edit, Split, Preview). Opens in Preview, as a reader; Edit (or ⌘1) shows the editor.
+///
+/// The preview's page JavaScript is off; it can load nothing from the network unless remote
+/// images are turned on (its Content-Security-Policy), and links open outside. While editing, the
+/// preview follows the text a moment after typing pauses, and in Split it follows the editor's
+/// scroll position.
+final class ReaderViewController: UIViewController, WKNavigationDelegate, UITextViewDelegate, UIDocumentPickerDelegate {
     let document: MarkdownFileDocument
     private let schemeHandler = PreviewSchemeHandler()
     private(set) var webView: WKWebView!
+    private(set) var editor: MarkdownEditorView!
+    private var panes: DocumentPanesView!
     private(set) var rendered: RenderedMarkdown?
     private var renderGeneration = 0
     private var pendingScrollY: Double?
     private lazy var outlineItem = UIBarButtonItem(image: UIImage(systemName: "list.bullet.indent"), style: .plain,
                                                    target: self, action: #selector(showOutline))
 
+    /// The mode chosen. Where there's no room for Split (a compact width) the editor is shown
+    /// alone, and Split comes back when the window is wide again.
+    private(set) var requestedMode: DocumentMode
+    /// The mode shown.
+    var mode: DocumentMode { requestedMode.effective(in: traitCollection.horizontalSizeClass) }
+    /// Show the keyboard when the document has opened (a new document).
+    private let focusEditorOnOpen: Bool
+
+    private(set) var isDocumentOpen = false
+    /// The page is loaded, so a new render replaces its content in place (no reload, no flash,
+    /// and the scroll position stays).
+    private var pageIsLoaded = false
+    /// The editor has changes the preview doesn't show yet.
+    private(set) var previewIsStale = false
+    private var renderTimer: Timer?
+    private var syncScheduled = false
+    private var showingSaveError = false
+    /// While a close is saving: its failure is reported by the close's own alert (Keep Editing,
+    /// Close Without Saving, Try Again), not the general save-error alert (OK).
+    var isClosing = false // internal for the tests (see closeFailed)
+    /// The close's save-failed alert, while it is up.
+    private weak var closeSaveAlert: UIAlertController?
+
+    /// How long after typing pauses the preview is brought up to date (when it's shown; while only
+    /// the editor is, the outline still follows, a little later).
+    static let previewDelay: TimeInterval = 0.3
+    static let hiddenPreviewDelay: TimeInterval = 1.0
+
     /// The headings changed (the sidebar on iPad shows them).
     var headingsChanged: (([OutlineHeading]) -> Void)?
-    /// Tests: called each time a page has finished loading.
+    /// Tests: called each time a page has finished loading, or its content was replaced.
     var onPageLoaded: (() -> Void)?
     private(set) var pagesLoaded = 0
+    private(set) var previewUpdates = 0
     /// Tests: how many pages have committed (a new page is in place from here; it finishes loading later).
     private(set) var pagesCommitted = 0
     /// Tests: called each time a page has committed (after the page is hidden, if it is to be).
@@ -31,8 +67,10 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
     private var firstLoadStarted: TimeInterval?
     private var firstLoadCommit: TimeInterval?
 
-    init(document: MarkdownFileDocument) {
+    init(document: MarkdownFileDocument, mode: DocumentMode = .preview, focusEditor: Bool = false) {
         self.document = document
+        requestedMode = mode
+        focusEditorOnOpen = focusEditor
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -43,7 +81,7 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = DocumentTheme.background
         // As Files shows it: "Notes", not "Notes.md". (localizedName is empty until the document opens.)
         title = document.fileURL.deletingPathExtension().lastPathComponent
         navigationItem.style = .editor // a document's title, at the leading edge (shown on iPad too)
@@ -68,15 +106,16 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         let heightWatcher = PageHeightWatcher { [weak self] in self?.pageHeightChanged() }
         userContent.add(heightWatcher, contentWorld: .defaultClient, name: PageHeightWatcher.name)
         webView = WKWebView(frame: view.bounds, configuration: configuration)
-        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webView.navigationDelegate = self
         webView.isOpaque = false
         // The page owns the safe areas (viewport-fit=cover and env(safe-area-inset-*) padding in
         // ReaderPage.css). The scroll view's own adjustment changed the viewport's height the moment
         // the page became tall enough to scroll, which moved the scroll position under a restore.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.backgroundColor = .systemBackground
+        webView.backgroundColor = DocumentTheme.background
         webView.accessibilityIdentifier = "reader.page"
+        webView.isFindInteractionEnabled = true // Find in the preview, too
+        AnimationProbe.webView = webView // UI tests log its state
         offsetObservation = webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.scrollViewMoved(sizeChanged: false) }
         }
@@ -86,7 +125,28 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
             guard change.oldValue != change.newValue else { return }
             MainActor.assumeIsolated { self?.scrollViewMoved(sizeChanged: true) }
         }
-        view.addSubview(webView)
+
+        editor = MarkdownEditorView()
+        editor.delegate = self
+        #if DEBUG
+        if TestHooks.caretAtEnd { observeFocusEditorAtEndForTest() }
+        #endif
+        editor.isEditable = false // until the document has opened
+
+        // The panes end at the keyboard (when there's one on screen), so the caret and the end of
+        // the text are never behind it; without a keyboard they run to the bottom edge, under the
+        // home indicator: the editor takes the safe area as its content inset, and the preview's page
+        // pads itself for the part of it that falls on the preview (previewSafeAreaInsets).
+        panes = DocumentPanesView(editor: editor, preview: webView)
+        panes.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panes)
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
+        NSLayoutConstraint.activate([
+            panes.topAnchor.constraint(equalTo: view.topAnchor),
+            panes.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panes.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panes.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
         webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(scrollPanChanged(_:)))
 
         let close = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
@@ -95,23 +155,76 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         outlineItem.accessibilityLabel = L10n.text("Outline")
         outlineItem.accessibilityIdentifier = "reader.outline"
         outlineItem.isEnabled = false
-        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak self] completion in completion(self?.menuItems() ?? []) },
-        ]))
-        more.accessibilityLabel = L10n.text("More")
-        navigationItem.rightBarButtonItems = [more, outlineItem]
+        applyMode()
+        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: ReaderViewController, _) in
+            self.applyMode()
+        }
 
         NotificationCenter.default.addObserver(self, selector: #selector(diagramsRendered),
                                                name: .diagramsRendered, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(documentStateChanged),
+                                               name: UIDocument.stateChangedNotification, object: document)
+        NotificationCenter.default.addObserver(self, selector: #selector(enteredBackground),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(undoManagerChanged(_:)), name: name, object: nil)
+        }
+        document.didReload = { [weak self] in self?.documentReloaded() }
         document.open { [weak self] success in
             guard let self else { return }
             if success {
-                if !self.document.localizedName.isEmpty { self.title = self.document.localizedName }
-                self.render()
+                LastOpenDocument.remember(self.document.fileURL)
+                if !self.document.localizedName.isEmpty, self.title != self.document.localizedName {
+                    BarLog.note("title set")
+                    self.title = self.document.localizedName
+                }
+                self.documentOpened()
             } else {
                 self.failedToOpen()
             }
         }
+    }
+
+    #if DEBUG
+    /// UI tests only (HASHMARK_UITEST_CARET=end): a test asks for the keyboard focus and the caret
+    /// at the end without a tap, which would put the caret where it lands (TestHooks.focusEditorAtEnd).
+    private func observeFocusEditorAtEndForTest() {
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(), { _, observer, _, _, _ in
+            guard let observer else { return }
+            let reader = Unmanaged<ReaderViewController>.fromOpaque(observer).takeUnretainedValue()
+            DispatchQueue.main.async { reader.focusEditorAtEndForTest() }
+        }, TestHooks.focusEditorAtEnd as CFString, nil, .deliverImmediately)
+    }
+
+    private func focusEditorAtEndForTest() {
+        guard TestHooks.caretAtEnd, isDocumentOpen, mode.showsEditor, viewIfLoaded?.window != nil else { return }
+        editor.selectedRange = NSRange(location: (editor.text ?? "").utf16.count, length: 0)
+        editor.becomeFirstResponder()
+    }
+    #endif
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // The keyboard shortcuts (⌘S, ⌘1–3) reach the document even before anything is tapped.
+        if TestHooks.caretAtEnd, isDocumentOpen, mode.showsEditor { editor.becomeFirstResponder() } // see TestHooks
+        else if !editor.isFirstResponder { becomeFirstResponder() }
+    }
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    private func documentOpened() {
+        editor.load(document.text)
+        // Strongly held: a save that runs after the screen has gone still reads the editor's text.
+        let editor = self.editor!
+        document.currentText = { editor.text }
+        editor.isEditable = true
+        isDocumentOpen = true
+        render()
+        if TestHooks.caretAtEnd {
+            editor.selectedRange = NSRange(location: (editor.text ?? "").utf16.count, length: 0)
+            if mode.showsEditor { editor.becomeFirstResponder() }
+        }
+        if focusEditorOnOpen, mode.showsEditor { editor.becomeFirstResponder() }
     }
 
     // MARK: The safe areas
@@ -121,24 +234,50 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
     // env(safe-area-inset-*) reaches the page only after its first layout, so the page also gets the
     // insets from here, as --hm-safe-* custom properties set at document start, before anything is
     // laid out: the first screen does not move when env() arrives. They are set again when the
-    // insets change (rotation).
+    // insets change (rotation, a mode change, the keyboard). They are the part of the safe area that
+    // falls on the preview, not the whole view's: in Split the preview is the right-hand pane, and
+    // with the keyboard up the panes end above the home indicator.
 
     /// Whether the view has been laid out in a window: its insets are known from then on.
     private var hasLaidOutInWindow = false
     private var loadWaitingForLayout = false
+    /// The insets the page and the scroll indicator were last given.
+    private var appliedPreviewInsets: UIEdgeInsets?
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard view.window != nil else { return }
         hasLaidOutInWindow = true
+        updatePreviewSafeArea()
         if loadWaitingForLayout { loadWaitingForLayout = false; startLoad() }
     }
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        let insets = view.safeAreaInsets
-        webView?.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
-        webView?.evaluateJavaScript("(function () { const root = document.documentElement; if (!root) return false; "
+        updatePreviewSafeArea()
+    }
+
+    /// The view's safe area as it falls on the preview's pane, as laid out now.
+    var previewSafeAreaInsets: UIEdgeInsets {
+        panes.layoutIfNeeded()
+        return Self.insets(of: webView.convert(webView.bounds, to: view), in: view.bounds, safeArea: view.safeAreaInsets)
+    }
+
+    /// How far into `frame` the insets `safeArea` of `bounds` reach.
+    static func insets(of frame: CGRect, in bounds: CGRect, safeArea: UIEdgeInsets) -> UIEdgeInsets {
+        let safe = bounds.inset(by: safeArea)
+        return UIEdgeInsets(top: max(0, safe.minY - frame.minY), left: max(0, safe.minX - frame.minX),
+                            bottom: max(0, frame.maxY - safe.maxY), right: max(0, frame.maxX - safe.maxX))
+    }
+
+    /// Gives the page (its --hm-safe-* properties) and the scroll indicator the preview's insets, when they change.
+    private func updatePreviewSafeArea() {
+        guard isViewLoaded, panes != nil, view.window != nil else { return }
+        let insets = previewSafeAreaInsets
+        guard insets != appliedPreviewInsets else { return }
+        appliedPreviewInsets = insets
+        webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
+        webView.evaluateJavaScript("(function () { const root = document.documentElement; if (!root) return false; "
                                     + Self.safeAreaAssignments(insets) + " return true; })()",
                                     in: nil, in: .defaultClient, completionHandler: nil)
     }
@@ -166,7 +305,10 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         func add(_ source: String, _ time: WKUserScriptInjectionTime) {
             userContent.addUserScript(WKUserScript(source: source, injectionTime: time, forMainFrameOnly: true, in: .defaultClient))
         }
-        add(Self.safeAreaScript(view.safeAreaInsets), .atDocumentStart)
+        let insets = previewSafeAreaInsets
+        appliedPreviewInsets = insets
+        webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
+        add(Self.safeAreaScript(insets), .atDocumentStart)
         add(MathSpeech.script, .atDocumentEnd)
         for script in TestHooks.pageScripts { add(script, .atDocumentStart) } // tests' own scripts
         // Each document names itself, so an answer can be traced to the page that gave it (tests).
@@ -175,14 +317,350 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         add(PageHeightWatcher.script, .atDocumentEnd)
     }
 
-    private func menuItems() -> [UIMenuElement] {
-        // No symbol image: the menu exposes it as its own image and speaks the name "photo".
-        let remote = UIAction(title: L10n.text("Load Remote Images"),
+    // MARK: Bar items
+
+    // The More menu is built once, and builds its items each time it opens (moreMenuElements):
+    // the bar item and its menu are never replaced, and what's shown is always the current state.
+    private lazy var findAction = UIAction(title: L10n.text("Find…"), image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
+        self?.find(nil)
+    }
+    private lazy var findAndReplaceAction = UIAction(title: L10n.text("Find and Replace…"),
+                                                    image: UIImage(systemName: "arrow.left.arrow.right")) { [weak self] _ in
+        self?.findAndReplace(nil)
+    }
+    // No symbol image: the menu exposes it as its own image and speaks the name "photo".
+    private lazy var remoteImagesAction: UIAction = {
+        let action = UIAction(title: L10n.text("Load Remote Images"),
                               state: ReaderSettings.loadsRemoteImages ? .on : .off) { [weak self] _ in
             self?.setLoadsRemoteImages(!ReaderSettings.loadsRemoteImages)
         }
-        remote.accessibilityHint = L10n.text("Images from the web load only when this is on.")
-        return [remote]
+        action.accessibilityHint = L10n.text("Images from the web load only when this is on.")
+        return action
+    }()
+
+    private lazy var moreItem: UIBarButtonItem = {
+        // Built each time it opens, from the current state: Find and Replace once the document is
+        // open, and Load Remote Images' checkmark as it is now. The bar item's menu is never
+        // replaced (a menu copies its elements, so changing an action later doesn't reach it).
+        let menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] provide in
+            provide(self?.moreMenuElements() ?? [])
+        }])
+        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: menu)
+        more.accessibilityLabel = L10n.text("More")
+        return more
+    }()
+
+    private func moreMenuElements() -> [UIMenuElement] {
+        var find: [UIMenuElement] = [findAction]
+        if isDocumentOpen { find.append(findAndReplaceAction) }
+        remoteImagesAction.state = ReaderSettings.loadsRemoteImages ? .on : .off
+        return [UIMenu(options: .displayInline, children: find), remoteImagesAction]
+    }
+
+    /// Edit, Split and Preview, where there's room for all three (iPad, a wide window).
+    private lazy var modeControl: UISegmentedControl = {
+        let control = UISegmentedControl(items: DocumentMode.allCases.map(\.title))
+        control.accessibilityIdentifier = "document.mode"
+        control.accessibilityLabel = L10n.text("View Mode")
+        control.addAction(UIAction { [weak self, weak control] _ in
+            guard let self, let control, let mode = DocumentMode(rawValue: control.selectedSegmentIndex) else { return }
+            self.setMode(mode, focusEditor: mode.showsEditor && !self.mode.showsEditor)
+        }, for: .valueChanged)
+        return control
+    }()
+    private lazy var modeItem = UIBarButtonItem(customView: modeControl)
+
+    /// Edit and Done, where only one pane fits (iPhone, Slide Over): the reader's Edit button.
+    private lazy var editItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(systemItem: .edit, primaryAction: UIAction { [weak self] _ in
+            self?.setMode(.edit, focusEditor: true)
+        })
+        item.accessibilityIdentifier = "document.edit"
+        return item
+    }()
+    private lazy var doneItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.setMode(.preview)
+        })
+        item.accessibilityIdentifier = "document.done"
+        return item
+    }()
+
+    private func updateBarItems() {
+        if traitCollection.horizontalSizeClass == .compact {
+            setRightBarItems([mode == .preview ? editItem : doneItem, moreItem, outlineItem])
+        } else {
+            modeControl.selectedSegmentIndex = mode.rawValue
+            setRightBarItems([moreItem, outlineItem, modeItem])
+        }
+    }
+
+    /// Sets the bar's right items only when they differ: the same items again would still make
+    /// the bar lay them out afresh.
+    private func setRightBarItems(_ items: [UIBarButtonItem]) {
+        let current = navigationItem.rightBarButtonItems ?? []
+        guard current.count != items.count || !zip(current, items).allSatisfy({ $0 === $1 }) else {
+            BarLog.note("right bar items unchanged")
+            return
+        }
+        BarLog.note("right bar items set: \(items.count)")
+        navigationItem.rightBarButtonItems = items
+    }
+
+
+    /// The More menu shows Find and Replace once a document is open, and the remote-images state.
+    /// Find and Replace is added once, when the document opens, before anyone can open the menu;
+    /// after that the menu and its actions stay, and only Load Remote Images' state changes.
+    /// The More menu as it would open now (for tests).
+    var moreMenu: UIMenu { UIMenu(children: moreMenuElements()) }
+
+    // MARK: Modes
+
+    /// Shows `newMode` (Split shows the editor alone in a compact width). `focusEditor`: put the
+    /// caret in the editor (the keyboard comes up), as when the user taps Edit.
+    func setMode(_ newMode: DocumentMode, focusEditor: Bool = false) {
+        let previous = mode
+        let line = previous.showsEditor && isDocumentOpen ? editor.topSourceLine() : nil
+        requestedMode = newMode
+        applyMode()
+        if mode.showsEditor {
+            if focusEditor, isDocumentOpen { editor.becomeFirstResponder() }
+        } else if editor.isFirstResponder {
+            editor.resignFirstResponder()
+            becomeFirstResponder()
+        }
+        if mode.showsPreview, previous != mode {
+            if previewIsStale { render() }
+            // The preview opens where the editor was.
+            if let line, pageIsLoaded { syncPreview(toLine: line, atBottom: editor.isScrolledToBottom) }
+        }
+    }
+
+    private func applyMode() {
+        guard isViewLoaded else { return }
+        panes.mode = mode
+        panes.layoutIfNeeded()
+        updatePreviewSafeArea() // the preview's pane moved (Split: the right half)
+        // The bar follows the pane shown (in Split, the editor, which the preview follows): clear
+        // over the top of the text, and drawn once text scrolls under it.
+        setContentScrollView(mode == .preview ? webView.scrollView : editor, for: .top)
+        updateBarItems()
+        if !mode.showsEditor, editor.isFirstResponder {
+            editor.resignFirstResponder()
+            becomeFirstResponder()
+        }
+    }
+
+    /// Rotation (and other size changes): the editor keeps the line at its top.
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        guard isDocumentOpen, mode.showsEditor else { return }
+        let atTop = editor.isScrolledToTop, line = editor.topSourceLine()
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self, self.mode.showsEditor else { return }
+            if atTop { self.editor.scrollToTop() } else { self.editor.scroll(toSourceLine: line) }
+        }
+    }
+
+    @objc func showEditMode(_ sender: Any?) { setMode(.edit, focusEditor: true) }
+    @objc func showSplitMode(_ sender: Any?) { setMode(.split, focusEditor: !mode.showsEditor) }
+    @objc func showPreviewMode(_ sender: Any?) { setMode(.preview) }
+
+    // MARK: Find
+
+    /// The editor's Find while it's shown, else the preview's.
+    private var findInteraction: UIFindInteraction? {
+        mode.showsEditor && isDocumentOpen ? editor.findInteraction : webView.findInteraction
+    }
+
+    /// ⌘F (and Find… in the More menu). The editor handles it itself when it has the keyboard.
+    override func find(_ sender: Any?) {
+        findInteraction?.presentFindNavigator(showingReplace: false)
+    }
+
+    /// ⌥⌘F: replacing is in the editor, so the preview switches to it.
+    override func findAndReplace(_ sender: Any?) {
+        guard isDocumentOpen else { return }
+        if !mode.showsEditor { setMode(.edit) }
+        editor.findInteraction?.presentFindNavigator(showingReplace: true)
+    }
+
+    /// ⌘G and ⇧⌘G.
+    override func findNext(_ sender: Any?) { findInteraction?.findNext() }
+    override func findPrevious(_ sender: Any?) { findInteraction?.findPrevious() }
+
+    // MARK: Keyboard shortcuts
+
+    /// ⌘S, ⌘1–3 and Find. On iPad the menu bar carries them (AppDelegate.buildMenu, and the
+    /// system's Edit ▸ Find); an iPhone with a hardware keyboard has no menu bar, so they're here.
+    override var keyCommands: [UIKeyCommand]? {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return super.keyCommands }
+        let find = [
+            UIKeyCommand(title: L10n.text("Find…"), action: #selector(find(_:)), input: "f", modifierFlags: .command),
+            UIKeyCommand(title: L10n.text("Find and Replace…"), action: #selector(findAndReplace(_:)), input: "f", modifierFlags: [.command, .alternate]),
+            UIKeyCommand(title: L10n.text("Find Next"), action: #selector(findNext(_:)), input: "g", modifierFlags: .command),
+            UIKeyCommand(title: L10n.text("Find Previous"), action: #selector(findPrevious(_:)), input: "g", modifierFlags: [.command, .shift]),
+        ]
+        return (super.keyCommands ?? []) + Self.documentKeyCommands() + find
+    }
+
+    static func documentKeyCommands() -> [UIKeyCommand] {
+        let actions: [DocumentMode: Selector] = [.edit: #selector(showEditMode(_:)), .split: #selector(showSplitMode(_:)),
+                                                 .preview: #selector(showPreviewMode(_:))]
+        let save = UIKeyCommand(title: L10n.text("Save"), action: #selector(saveDocument(_:)), input: "s", modifierFlags: .command)
+        return [save] + DocumentMode.allCases.map { mode in
+            UIKeyCommand(title: mode.title, action: actions[mode]!, input: mode.keyInput, modifierFlags: .command)
+        }
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        switch action {
+        case #selector(saveDocument(_:)): return isDocumentOpen
+        case #selector(showSplitMode(_:)): return traitCollection.horizontalSizeClass != .compact
+        case #selector(showEditMode(_:)), #selector(showPreviewMode(_:)): return true
+        case #selector(find(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)): return isViewLoaded
+        case #selector(findAndReplace(_:)): return isDocumentOpen
+        default: return super.canPerformAction(action, withSender: sender)
+        }
+    }
+
+    override func validate(_ command: UICommand) {
+        super.validate(command)
+        let modes: [Selector: DocumentMode] = [#selector(showEditMode(_:)): .edit, #selector(showSplitMode(_:)): .split,
+                                               #selector(showPreviewMode(_:)): .preview]
+        if let shown = modes[command.action] { command.state = shown == mode ? .on : .off }
+    }
+
+    // MARK: Saving
+
+    /// ⌘S. Edits are saved automatically anyway (moments after typing, in the background, on
+    /// closing); this saves now.
+    @objc func saveDocument(_ sender: Any?) {
+        guard isDocumentOpen else { return }
+        document.save(to: document.fileURL, for: .forOverwriting)
+    }
+
+    @objc private func enteredBackground() {
+        if isDocumentOpen, document.hasUnsavedChanges { document.autosave(completionHandler: nil) }
+    }
+
+    @objc private func documentStateChanged() {
+        let state = document.documentState
+        if state.contains(.inConflict) {
+            // Unsaved edits here are the newest change of all: keep this version, and save it.
+            document.resolveConflicts(keepingCurrent: document.hasUnsavedChanges) { [weak self] replaced in
+                guard let self else { return }
+                if replaced { self.document.revert(toContentsOf: self.document.fileURL) } else { self.document.updateChangeCount(.done) }
+            }
+        }
+        if state.contains(.savingError), !isClosing {
+            if !showingSaveError { showSaveError() }
+        }
+    }
+
+    /// The page's loading state, for the UI tests to wait on. Only in UI-test launches: it isn't
+    /// anything VoiceOver should read.
+    private func setPageState(_ state: String) {
+        guard TestHooks.isUITest else { return }
+        webView.accessibilityValue = state
+    }
+
+    private func showSaveError() {
+        guard presentedViewController == nil else { return }
+        showingSaveError = true
+        let name = document.fileURL.lastPathComponent
+        let alert: UIAlertController
+        if document.cannotEncodeText {
+            alert = UIAlertController(title: L10n.format("“%@” can’t be saved as %@", name, document.fileFormat.name),
+                                      message: L10n.text("It has characters that encoding can’t hold. Save it as Unicode (UTF-8) instead? Nothing is saved until you choose."),
+                                      preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: L10n.text("Not Now"), style: .cancel) { [weak self] _ in self?.showingSaveError = false })
+            alert.addAction(UIAlertAction(title: L10n.text("Save as UTF-8"), style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.showingSaveError = false
+                self.document.convertToUTF8()
+                self.saveDocument(nil)
+            })
+        } else {
+            alert = UIAlertController(title: L10n.text("The document couldn’t be saved."),
+                                      message: L10n.text("Your changes are kept here, and saving is tried again as you edit."),
+                                      preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: L10n.text("OK"), style: .default) { [weak self] _ in self?.showingSaveError = false })
+        }
+        present(alert, animated: true)
+    }
+
+    /// The file changed elsewhere (another app, another device) and was read again.
+    private func documentReloaded() {
+        guard isDocumentOpen else { return }
+        let text = document.text
+        guard text != editor.text else { return }
+        let selection = editor.selectedRange
+        let offset = editor.contentOffset
+        editor.load(text)
+        let length = (text as NSString).length
+        let location = min(selection.location, length)
+        editor.selectedRange = NSRange(location: location, length: min(selection.length, length - location))
+        editor.contentOffset = CGPoint(x: offset.x, y: max(-editor.adjustedContentInset.top,
+                                                           min(offset.y, editor.contentSize.height - editor.bounds.height + editor.adjustedContentInset.bottom)))
+        render()
+    }
+
+    // MARK: UITextViewDelegate
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        editor.selectionDidChange()
+    }
+
+    /// A misspelled word's replacements first, then the usual commands.
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let spelling = editor.spellingMenu(for: range) else { return nil }
+        return UIMenu(children: [spelling] + suggestedActions)
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        #if DEBUG
+        if let marker = TestHooks.opensSecondDocumentMarker, !TestHooks.secondDocumentRequested, editor.text.contains(marker) { // UI tests only
+            TestHooks.secondDocumentRequested = true
+            NotificationCenter.default.post(name: TestHooks.openSecondDocument, object: nil)
+        }
+        #endif
+        updateChangeState()
+        previewIsStale = true
+        renderTimer?.invalidate()
+        let delay = mode.showsPreview ? Self.previewDelay : Self.hiddenPreviewDelay
+        renderTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.render()
+        }
+    }
+
+    /// Changed, unless the text is back to what the file holds (edits undone): then there's
+    /// nothing to save, and the same bytes aren't written again.
+    private func updateChangeState() {
+        guard isDocumentOpen else { return }
+        if document.matchesSavedText(editor.textStorage.string as NSString) {
+            if document.hasUnsavedChanges { document.updateChangeCount(.cleared) }
+        } else {
+            document.updateChangeCount(.done)
+        }
+    }
+
+    /// Undo and redo (typing's delegate call doesn't always come for them).
+    @objc private func undoManagerChanged(_ notification: Notification) {
+        guard let manager = notification.object as? UndoManager, manager === editor.undoManager else { return }
+        updateChangeState()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === editor, mode == .split, pageIsLoaded, !syncScheduled else { return }
+        // At most once a frame or so; the page does the work.
+        syncScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30) { [weak self] in
+            guard let self else { return }
+            self.syncScheduled = false
+            guard self.mode == .split else { return }
+            self.syncPreview(toLine: self.editor.topSourceLine(), atBottom: self.editor.isScrolledToBottom)
+        }
     }
 
     /// Turns Load Remote Images on or off; the page reloads where it was.
@@ -193,11 +671,14 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
 
     // MARK: Rendering
 
-    /// Renders the document in the background, then draws any diagrams and renders again.
+    /// Renders the text in the background, then shows it (and draws any diagrams, then renders again).
     private func render() {
+        renderTimer?.invalidate()
+        renderTimer = nil
         renderGeneration += 1
         let generation = renderGeneration
-        let text = document.text
+        let text = isDocumentOpen ? editor.text ?? "" : document.text
+        previewIsStale = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let rendered = ReaderPage.render(text)
             DispatchQueue.main.async {
@@ -210,9 +691,12 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
 
     private func show(_ rendered: RenderedMarkdown) {
         self.rendered = rendered
-        outlineItem.isEnabled = !rendered.headings.isEmpty
+        if outlineItem.isEnabled != !rendered.headings.isEmpty {
+            BarLog.note("outline button enabled: \(!rendered.headings.isEmpty)")
+            outlineItem.isEnabled = !rendered.headings.isEmpty
+        }
         headingsChanged?(rendered.headings)
-        loadPage()
+        if pageIsLoaded { replaceContent() } else { loadPage() }
     }
 
     @objc private func diagramsRendered() {
@@ -244,6 +728,7 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         // The page loads once the view has its safe-area insets (laid out in a window): they go in
         // with the page, before its first layout.
         guard view.window != nil, hasLaidOutInWindow else { loadWaitingForLayout = true; return }
+        pageIsLoaded = false
         cancelRestore() // a newer load ends any earlier restore
         installPageScripts()
         let folder = document.fileURL.deletingLastPathComponent()
@@ -254,9 +739,64 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         needsFolderAccess = FolderAccess.referencesLocalFiles(document.text) && !FolderAccess.canRead(folder)
         schemeHandler.body = (needsFolderAccess ? ReaderPage.folderNote(folderName: folder.lastPathComponent) : "")
             + ReaderPage.body(of: rendered)
+        setPageState("loading")
         if pagesLoaded == 0, firstLoadStarted == nil { firstLoadStarted = ProcessInfo.processInfo.systemUptime }
         onNavigationEvent?("load requested")
         webView.load(URLRequest(url: schemeHandler.templateURL))
+    }
+
+    /// The new render, in the page already shown (the app's own script world; the page's
+    /// JavaScript stays off). Falls back to loading the page if that isn't possible.
+    private func replaceContent() {
+        guard let rendered else { return }
+        let folder = document.fileURL.deletingLastPathComponent()
+        let needsFolder = FolderAccess.referencesLocalFiles(document.text) && !FolderAccess.canRead(folder)
+        if needsFolder != needsFolderAccess {
+            // The folder note comes or goes: load the page again (where the reader was) so
+            // what's shown and the state agree.
+            return loadPage()
+        }
+        let body = (needsFolderAccess ? ReaderPage.folderNote(folderName: folder.lastPathComponent) : "")
+            + ReaderPage.body(of: rendered)
+        schemeHandler.body = body // what a reload shows
+        let script = """
+        const content = document.getElementById("mdr-content");
+        if (!content) return false;
+        content.innerHTML = html;
+        \(MathSpeech.script)
+        return true;
+        """
+        webView.callAsyncJavaScript(script, arguments: ["html": body], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self else { return }
+            guard (try? result.get()) as? Bool == true else { return self.loadPage() }
+            self.previewUpdates += 1
+            if self.mode == .split { self.syncPreview(toLine: self.editor.topSourceLine(), atBottom: self.editor.isScrolledToBottom) }
+            self.onPageLoaded?()
+        }
+    }
+
+    /// Scrolls the preview to show source line `line` (fractional: part way through it) at its
+    /// top: between the rendered blocks that start at or before the line and after it.
+    private func syncPreview(toLine line: Double, atBottom: Bool) {
+        guard pageIsLoaded else { return }
+        let script = """
+        if (atBottom) { window.scrollTo(0, document.documentElement.scrollHeight); return; }
+        if (line <= 1) { window.scrollTo(0, 0); return; }
+        let before = null, beforeLine = 0, after = null, afterLine = Infinity;
+        for (const e of document.querySelectorAll("#mdr-content [data-sourcepos]")) {
+          const l = parseInt(e.getAttribute("data-sourcepos"), 10);
+          if (l <= line) { if (l >= beforeLine) { before = e; beforeLine = l; } }
+          else if (l < afterLine) { after = e; afterLine = l; }
+        }
+        if (!before) { window.scrollTo(0, 0); return; }
+        const top = (e) => e.getBoundingClientRect().top + window.scrollY;
+        let y = top(before);
+        const next = after ? top(after) : before.getBoundingClientRect().bottom + window.scrollY;
+        const span = (after ? afterLine : beforeLine + 1) - beforeLine;
+        y += (next - y) * Math.min(1, Math.max(0, (line - beforeLine) / span));
+        window.scrollTo(0, Math.max(0, y - 8));
+        """
+        webView.callAsyncJavaScript(script, arguments: ["line": line, "atBottom": atBottom], in: nil, in: .defaultClient) { _ in }
     }
 
     // MARK: Keeping the position across a reload
@@ -482,6 +1022,12 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
     }
 
     deinit {
+        #if DEBUG
+        if TestHooks.caretAtEnd {
+            CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque(),
+                                               CFNotificationName(TestHooks.focusEditorAtEnd as CFString), nil)
+        }
+        #endif
         restoreGiveUp?.cancel()
         positionTimeout?.cancel()
     }
@@ -566,18 +1112,127 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         present(navigation, animated: true)
     }
 
+    /// Shows `heading`: in the editor (the caret goes to its line) when it's shown, else the preview.
     func scroll(to heading: OutlineHeading) {
         cancelRestore() // the reader chose where to be
+        if mode.showsEditor, isDocumentOpen {
+            scrollEditor(toLine: heading.line)
+            if mode == .split { syncPreview(toLine: Double(heading.line), atBottom: false) }
+            return
+        }
         let selector = heading.anchor.isEmpty ? "[data-sourcepos^=\"\(heading.line):\"]" : "#" + heading.anchor
         let script = "const e = document.querySelector(selector); if (e) e.scrollIntoView({block: 'start'}); return !!e;"
         webView.callAsyncJavaScript(script, arguments: ["selector": selector], in: nil, in: .defaultClient) { _ in }
     }
 
+    private func scrollEditor(toLine line: Int) {
+        let ns = editor.textStorage.string as NSString
+        var current = 1, location = line <= 1 ? 0 : ns.length
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: [.byLines, .substringNotRequired]) { _, range, _, stop in
+            if current == line { location = range.location; stop.pointee = true }
+            current += 1
+        }
+        editor.selectedRange = NSRange(location: location, length: 0)
+        editor.scroll(toSourceLine: Double(line))
+    }
+
     // MARK: Closing
 
     private func close() {
-        document.close(completionHandler: nil)
-        dismiss(animated: true)
+        closeDocument { [weak self] closed in
+            if closed { self?.dismiss(animated: true) }
+        }
+    }
+
+    /// Another document is being opened over this one: save and close this one first. False if
+    /// it couldn't be saved: it then stays open (and says so), and the other isn't opened.
+    func closeForAnotherDocument(_ completion: @escaping (Bool) -> Void) {
+        closeDocument(completion)
+    }
+
+    /// Saves and closes the document, and calls back with true once it has closed. If saving
+    /// fails, the document is still open, editable and autosaving (MarkdownFileDocument.close),
+    /// the save-failed alert shows, and it calls back with false.
+    private func closeDocument(_ completion: @escaping (Bool) -> Void) {
+        isClosing = true
+        renderTimer?.invalidate()
+        if isDocumentOpen {
+            editor.resignFirstResponder()
+            // UIDocument saves any unsaved edits as it closes.
+            document.currentText = { [text = editor.text ?? ""] in text }
+        }
+        // Finished only once the close (and the save it makes) has, so the browser lists the
+        // document as it was left.
+        document.close { [weak self] success in
+            guard let self else { return }
+            if success {
+                self.isClosing = false
+                LastOpenDocument.forget()
+                completion(true)
+            } else {
+                self.closeFailed()
+                completion(false)
+            }
+        }
+    }
+
+    /// The close couldn't save: the document is still open (reopened), so the editor's text is its
+    /// text again, and the alert says so. Internal for the tests: the unit-test host never finishes a
+    /// UIDocument close that fails to save (the UI tests cover the whole path).
+    func closeFailed() {
+        if isDocumentOpen, let editor { document.currentText = { editor.text ?? "" } }
+        showCloseSaveError()
+    }
+
+    /// Closing couldn't save the edits: keep the document open, with the choice to try again or
+    /// to close and lose the changes that aren't saved.
+    ///
+    /// Whatever the reader is already showing (the general save-error alert from an autosave that
+    /// failed just before, the folder picker, the outline) gives way to this alert, which has the
+    /// choice to keep editing. If it can't be shown at all, isClosing is cleared here: it is
+    /// otherwise cleared by the alert's answer, and left set it would hide every later save-error
+    /// alert, so edits could be lost without a word.
+    private func showCloseSaveError(attempt: Int = 0) {
+        // Already up (another close failed while it waits): one is enough.
+        if let up = closeSaveAlert, presentedViewController === up { return }
+        guard viewIfLoaded?.window != nil, attempt < 30 else {
+            isClosing = false
+            return
+        }
+        if let presented = presentedViewController {
+            if presented.isBeingPresented || presented.isBeingDismissed {
+                // Mid-transition: it can't be presented over or dismissed yet. Look again shortly.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.showCloseSaveError(attempt: attempt + 1) }
+            } else {
+                showingSaveError = false
+                presented.dismiss(animated: false) { [weak self] in self?.showCloseSaveError(attempt: attempt + 1) }
+            }
+            return
+        }
+        let alert = UIAlertController(title: L10n.text("The document couldn’t be saved."),
+                                      message: L10n.text("It stays open, and your changes are still here. Closing it now loses the changes that aren’t saved."),
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: L10n.text("Keep Editing"), style: .cancel) { [weak self] _ in
+            self?.isClosing = false
+            TestHooks.savesFail = false // UI tests: saving works again from here
+            // Back to typing where it was left (the caret stays where it was).
+            if let self, self.mode != .preview { self.editor.becomeFirstResponder() }
+        })
+        alert.addAction(UIAlertAction(title: L10n.text("Close Without Saving"), style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            LastOpenDocument.forget()
+            // The document is still open: drop its unsaved changes, then close it without a save.
+            self.document.updateChangeCount(.done)
+            self.document.updateChangeCount(.cleared)
+            self.isClosing = false
+            self.document.close { _ in self.dismiss(animated: true) }
+        })
+        alert.addAction(UIAlertAction(title: L10n.text("Try Again"), style: .default) { [weak self] _ in
+            self?.isClosing = false
+            self?.close()
+        })
+        closeSaveAlert = alert
+        present(alert, animated: true)
     }
 
     private func failedToOpen() {
@@ -611,10 +1266,12 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        setPageState("failed")
         onNavigationEvent?("provisional navigation failed: \((error as NSError).domain) \((error as NSError).code)")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        setPageState("failed")
         onNavigationEvent?("navigation failed: \((error as NSError).domain) \((error as NSError).code)")
     }
 
@@ -623,9 +1280,13 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         lastReportedScrollY = nil // the new document has not said where it is
         scrollInFlightY = nil
         pagesCommitted += 1
+        // The new page has the insets of its load; if they changed since, it gets the current ones.
+        appliedPreviewInsets = nil
+        updatePreviewSafeArea()
         // The restore starts with the page, not when its last image has loaded: it tries again as the
         // page grows (PageHeightWatcher), so it lands as soon as the page is tall enough. Until then
         // the page is kept out of sight if the position is not the top.
+        pageRestoresPosition = pendingScrollY != nil
         if let y = pendingScrollY {
             pendingScrollY = nil
             beginRestore(to: y)
@@ -635,12 +1296,19 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIDocu
         onPageCommitted?()
     }
 
+    /// The page being loaded opens at a saved position (a restore), not where the editor is.
+    private var pageRestoresPosition = false
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         onNavigationEvent?("finish")
+        setPageState("loaded")
+        pageIsLoaded = true
         if restoreTarget != nil {
             // The page has loaded everything: one more try, and if it is still short the page is shown as it is.
             restoreFinishedLoading = true
             restoreStep(token: restoreToken)
+        } else if !pageRestoresPosition, mode == .split, isDocumentOpen {
+            syncPreview(toLine: editor.topSourceLine(), atBottom: editor.isScrolledToBottom)
         }
         if let anchor = TestHooks.scrollAnchor, let heading = rendered?.headings.first(where: { $0.anchor == anchor }) {
             scroll(to: heading)

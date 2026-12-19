@@ -1,14 +1,14 @@
 import HashmarkCore
 import UIKit
 
-/// A document: the reader, with the outline as a sidebar beside it on iPad (shown and hidden with
+/// A document: the editor and preview, with the outline as a sidebar beside it on iPad (shown and hidden with
 /// the Outline button; never modal, so the page stays readable). On iPhone the outline is a sheet.
 final class ReaderSplitViewController: UISplitViewController, UISplitViewControllerDelegate {
     let reader: ReaderViewController
     let outline: OutlineViewController
 
-    init(document: MarkdownFileDocument) {
-        reader = ReaderViewController(document: document)
+    init(document: MarkdownFileDocument, mode: DocumentMode = .preview, focusEditor: Bool = false) {
+        reader = ReaderViewController(document: document, mode: mode, focusEditor: focusEditor)
         outline = OutlineViewController(headings: [])
         super.init(style: .doubleColumn)
         delegate = self
