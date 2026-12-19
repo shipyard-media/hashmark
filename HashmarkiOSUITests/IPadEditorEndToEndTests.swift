@@ -489,16 +489,14 @@ final class IPadEditorScreenshotTests: XCTestCase {
         }
         try save(name: "ipad-editor-\(label)-\(appearance)", landscape: orientation != .portrait)
 
-        // Editing: the formatting bar and, when the simulator shows one, the keyboard. The
-        // panes end at the keyboard, so neither covers the text.
+        // Editing: the formatting bar and, when the simulator shows one, the keyboard. The shot is
+        // taken once those are up. Reading the frames again in a waiter re-queries the whole
+        // accessibility hierarchy, and a stuck hierarchy makes each query take half a minute
+        // (run 50428457180, landscape dark: the shot was saved at 48 s, then the frame queries
+        // held the test until the 240 s allowance).
         editor.tap()
         XCTAssertTrue(app.buttons["format.bold"].waitForExistence(timeout: 10), "the formatting bar")
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.waitForExistence(timeout: 5) {
-            let clear = NSPredicate { _, _ in editor.frame.maxY <= keyboard.frame.minY + 1 && page.frame.maxY <= keyboard.frame.minY + 1 }
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: clear, object: nil)], timeout: 10), .completed,
-                           "the panes end at the keyboard: editor \(editor.frame), preview \(page.frame), keyboard \(keyboard.frame)")
-        }
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
         try save(name: "ipad-editor-\(label)-\(appearance)-editing", landscape: orientation != .portrait)
         app.terminate()
     }
