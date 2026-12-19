@@ -9,9 +9,11 @@ final class EditorUITests: XCTestCase {
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
-    private func launch(mode: String? = nil, appearance: String = "light", formattingBar: Bool = false) -> XCUIApplication {
+    private func launch(mode: String? = nil, appearance: String = "light", formattingBar: Bool = false,
+                        caretAtEnd: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if formattingBar { app.launchEnvironment["HASHMARK_UITEST_FORMATTING_BAR"] = "1" }
+        if caretAtEnd { app.launchEnvironment["HASHMARK_UITEST_CARET"] = "end" } // see TestHooks
         app.launchEnvironment["HASHMARK_UITEST_SAMPLE"] = "1"
         app.launchEnvironment["HASHMARK_UITEST_APPEARANCE"] = appearance
         if let mode { app.launchEnvironment["HASHMARK_UITEST_MODE"] = mode }
@@ -146,18 +148,31 @@ final class EditorUITests: XCTestCase {
         return XCTWaiter.wait(for: [expectation], timeout: 5) == .completed
     }
 
+    /// The editor with the keyboard focus and the caret at the end of the text, without a tap or a
+    /// key press. A tap puts the caret where it lands, and ⌘↓ is a hardware key event: on iPad it
+    /// switches the keyboard to its hardware mode and back, and the system rebuilds the shortcuts
+    /// bar (with the formatting buttons in it) each time. Launched with HASHMARK_UITEST_CARET=end,
+    /// the app focuses the editor at the end when asked (TestHooks.focusEditorAtEnd).
+    private func focusEditorAtEnd(_ app: XCUIApplication) {
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: editor(app))
+        if XCTWaiter.wait(for: [focused], timeout: 5) == .completed { return }
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName("com.toddw.Hashmark.uitest.focusEditorAtEnd" as CFString), nil, nil, true)
+        let focusedNow = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: editor(app))
+        XCTAssertEqual(XCTWaiter.wait(for: [focusedNow], timeout: 5), .completed, "the editor has the keyboard focus")
+    }
+
     /// The formatting bar formats the selection, and Undo takes it back. (The simulator's keyboard
     /// counts as a hardware keyboard, which hides the bar: the launch hook shows it anyway.)
     func testFormattingBar() throws {
-        let app = launch(mode: "edit", formattingBar: true)
+        let app = launch(mode: "edit", formattingBar: true, caretAtEnd: true)
         let editor = editor(app)
         XCTAssertTrue(editor.waitForExistence(timeout: 20))
-        editor.tap()
-        app.typeKey(.downArrow, modifierFlags: .command) // the end of the text
+        focusEditorAtEnd(app)
         let bold = app.buttons["format.bold"]
-        XCTAssertTrue(bold.waitForExistence(timeout: 5), "the formatting bar")
+        XCTAssertTrue(bold.waitForExistence(timeout: 10), "the formatting bar")
         for action in ["heading", "bold", "italic", "code", "link", "bulletList", "numberedList", "task", "quote", "codeBlock"] {
-            XCTAssertTrue(app.buttons["format." + action].exists, action)
+            XCTAssertTrue(app.buttons["format." + action].waitForExistence(timeout: 5), action)
         }
         bold.tap()
         XCTAssertTrue(waitFor(editor, valueContaining: "**bold text**"), "bold at the caret: \(editor.value ?? "")")
@@ -165,7 +180,8 @@ final class EditorUITests: XCTestCase {
         if isPad {
             // Beside the shortcuts bar's own group (Undo, Redo, Paste; Cut, Copy, Paste with a
             // selection, as now). Undo itself is covered by the unit tests.
-            XCTAssertTrue(app.buttons["Undo"].exists || app.buttons["Edit options"].exists || app.buttons["Paste"].exists)
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label IN %@", ["Undo", "Edit options", "Paste"])).firstMatch
+                .waitForExistence(timeout: 5), "the shortcuts bar's own group")
             return
         } else {
             XCTAssertTrue(app.buttons["format.undo"].isEnabled)
