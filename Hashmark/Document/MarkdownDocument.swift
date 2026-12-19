@@ -14,6 +14,9 @@ final class MarkdownDocument: NSDocument {
     /// How the file is stored (encoding, byte-order mark): saving writes it back the same way.
     /// Read, saved, or taken from the file when another app changes it.
     var fileFormat = TextFileFormat.utf8
+    /// Set while a save as UTF-8 is under way: `fileFormat` is UTF-8 for the write, and a disk
+    /// event read in that window (the file still has its old encoding) must not set it back.
+    var isConvertingToUTF8 = false
     /// The file was deleted from disk while open (not moved): the text is kept, the document
     /// counts as edited, and only an explicit Save recreates the file (never an autosave).
     var isDeletedFromDisk = false
@@ -191,7 +194,9 @@ final class MarkdownDocument: NSDocument {
                             completionHandler: @escaping (Error?) -> Void) {
         let originalFormat = fileFormat
         fileFormat = .utf8
+        isConvertingToUTF8 = true
         super.save(to: url, ofType: typeName, for: operation) { error in
+            self.isConvertingToUTF8 = false
             if error != nil || operation == .saveToOperation { self.fileFormat = originalFormat }
             completionHandler(error)
         }

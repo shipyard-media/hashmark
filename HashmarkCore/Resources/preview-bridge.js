@@ -255,27 +255,89 @@
     return wordChar.test(c);
   }
 
-  function folded(s) {
-    const f = s.toLowerCase();
-    return f.length === s.length ? f : s;
+  // Case- and accent-folded text, for a search that ignores case: WebKit's own find then also
+  // ignores accents (it compares at the collator's primary strength), so "cafe" finds "Café".
+  // `startAt(i)` is where the folded text's unit i came from in `s`. Runs without accents fold one
+  // unit for one (a 10 MB page is mostly such runs); other characters are decomposed, their accents
+  // dropped.
+  const combiningMark = /^\p{M}$/u;
+  function foldedWithMap(s) {
+    if (!/[^\x00-\x7F]/.test(s)) return { text: s.toLowerCase(), startAt: (i) => i };
+    const parts = [], segments = []; // [start in the folded text, start in s, per-unit starts or null]
+    const runs = /[\x00-\x7F]+|[^\x00-\x7F]+/g;
+    let folded = 0, run;
+    while ((run = runs.exec(s))) {
+      const chunk = run[0];
+      const lower = chunk.toLowerCase();
+      if (chunk.charCodeAt(0) < 0x80 ||
+          (lower.length === chunk.length && lower.normalize("NFD") === lower && !/\p{M}/u.test(lower))) {
+        // ASCII, or characters with no accent to drop (dashes, quotes, emoji…): one unit for one.
+        parts.push(lower);
+        const previous = segments[segments.length - 1];
+        if (!previous || previous[2]) segments.push([folded, run.index, null]);
+        folded += chunk.length;
+        continue;
+      }
+      const starts = [];
+      let out = "";
+      for (let k = 0; k < chunk.length;) {
+        const width = chunk.codePointAt(k) > 0xFFFF ? 2 : 1;
+        const ch = chunk.slice(k, k + width);
+        let f = ch.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+        if (!f && !combiningMark.test(ch)) f = ch;
+        for (let j = 0; j < f.length; j++) starts.push(run.index + k);
+        out += f;
+        k += width;
+      }
+      parts.push(out);
+      segments.push([folded, run.index, starts]);
+      folded += out.length;
+    }
+    const startAt = (i) => {
+      let lo = 0, hi = segments.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (segments[mid][0] <= i) lo = mid; else hi = mid - 1;
+      }
+      const [f, o, starts] = segments[lo];
+      return starts ? starts[i - f] : o + (i - f);
+    };
+    return { text: parts.join(""), startAt };
   }
 
-  // Non-overlapping matches of `query` in `text`, in order: [{ start, end }].
+  function isMarkAt(text, i) {
+    return i < text.length && combiningMark.test(String.fromCodePoint(text.codePointAt(i)));
+  }
+
+  // Non-overlapping matches of `query` in `text`, in order: [{ start, end }] (offsets in `text`).
+  // A match never ends between a letter and its accent: ignoring case, the accent is part of the
+  // match ("cafe" finds "cafe\u0301" whole); matching case, it's no match, as in WebKit.
   function findInText(text, query, caseInsensitive, matching) {
     const result = [];
-    if (!query || text.length < query.length) return result;
-    const hay = caseInsensitive ? folded(text) : text;
-    const q = caseInsensitive ? folded(query) : query;
+    if (!query) return result;
+    let hay = text, q = query, startAt = (i) => i;
+    if (caseInsensitive) {
+      const f = foldedWithMap(text);
+      hay = f.text; startAt = f.startAt;
+      q = foldedWithMap(query).text;
+      if (!q) return result;
+    }
     let from = 0;
     while (from + q.length <= hay.length) {
       const at = hay.indexOf(q, from);
       if (at < 0) break;
-      const end = at + q.length;
-      const startsWord = at === 0 || !isWordAt(text, at - 1);
+      from = at + q.length;
+      const start = startAt(at);
+      const last = startAt(at + q.length - 1);
+      let end = caseInsensitive ? last + (text.codePointAt(last) > 0xFFFF ? 2 : 1) : at + q.length;
+      if (isMarkAt(text, end)) {
+        if (!caseInsensitive) continue;
+        while (isMarkAt(text, end)) end += text.codePointAt(end) > 0xFFFF ? 2 : 1;
+      }
+      const startsWord = start === 0 || !isWordAt(text, start - 1);
       const endsWord = end >= text.length || !isWordAt(text, end);
       const ok = matching === 1 ? startsWord : matching === 3 ? endsWord : matching === 2 ? startsWord && endsWord : true;
-      if (ok) result.push({ start: at, end });
-      from = end;
+      if (ok) result.push({ start, end });
     }
     return result;
   }
@@ -346,6 +408,13 @@
     return layer;
   }
 
+  function unionOf(rects) {
+    return rects.reduce((u, r) => ({
+      left: Math.min(u.left, r.left), top: Math.min(u.top, r.top),
+      right: Math.max(u.right, r.right), bottom: Math.max(u.bottom, r.bottom),
+    }), { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
+  }
+
   function boxStyle(rect, pad) {
     return `position:absolute;left:${rect.left + window.scrollX - pad}px;top:${rect.top + window.scrollY - pad}px;` +
       `width:${rect.width + 2 * pad}px;height:${rect.height + 2 * pad}px;`;
@@ -390,10 +459,7 @@
       if (range) {
         const rects = Array.from(range.getClientRects());
         if (rects.length) {
-          const union = rects.reduce((u, r) => ({
-            left: Math.min(u.left, r.left), top: Math.min(u.top, r.top),
-            right: Math.max(u.right, r.right), bottom: Math.max(u.bottom, r.bottom),
-          }), { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
+          const union = unionOf(rects);
           add([{ left: union.left, top: union.top, width: union.right - union.left, height: union.bottom - union.top }],
               2, "border-radius:4px;background:rgba(255,149,0,0.55);box-shadow:0 0 0 2px rgba(230,120,0,0.9)", "mdr-find-current");
         }
@@ -621,15 +687,26 @@
       }
       findState = state;
       rememberCurrent(state, page, matches, index);
-      drawFindHighlights(page, boxes);
+      // WebKit's list can be short of the page's own: the current match alone (setCurrentFindMatch
+      // when it comes first), or rectangles WebKit didn't report for every match. The page's text
+      // is the authority then: draw every match from it, so none goes unmarked and the app never
+      // has to redraw them.
+      drawFindHighlights(page, boxes.length < matches.length ? null : boxes);
     },
 
     // The current find match (page rectangle): marked, and scrolled into view, a third of the
     // way down (unless it's in view already).
     setCurrentFindMatch(current, query, caseInsensitive, matching) {
       if (query && (!findState || findState.query !== query)) api.setFindHighlights([current], null, query, caseInsensitive, matching);
+      // Into view first: the match is found under the rectangle by hit-testing, which only
+      // reaches what's on screen (Find Next often goes to a match far down the page).
+      const view = window.innerHeight;
+      if (current[1] < window.scrollY + 24 || current[1] + current[3] > window.scrollY + view - 24) {
+        window.scrollTo(window.scrollX, Math.max(0, current[1] - view / 3));
+      }
       const state = findState;
       const page = pageText();
+      let rects = null;
       if (state && query) {
         const i = matchUnderBox(current, page, state.matches);
         if (i >= 0) {
@@ -637,21 +714,25 @@
           state.currentOffset = state.matches[i].start;
           state.hadCurrent = true;
           state.text = page.text;
+          const m = state.matches[i];
+          const range = rangeFor(m.start, m.end, page.nodes);
+          if (range) rects = Array.from(range.getClientRects());
         }
       }
       const layer = getById.call(doc, "mdr-find-layer");
       if (layer) {
         const old = getById.call(doc, "mdr-find-current");
         if (old) old.remove();
-        const [x, y, w, h] = current;
+        // The match's own text when it's known, so the mark sits on the words.
+        let [x, y, w, h] = current;
+        if (rects && rects.length) {
+          const u = unionOf(rects);
+          [x, y, w, h] = [u.left + window.scrollX, u.top + window.scrollY, u.right - u.left, u.bottom - u.top];
+        }
         const box = doc.createElement("div");
         box.id = "mdr-find-current";
         box.style.cssText = `position:absolute;left:${x - 2}px;top:${y - 2}px;width:${w + 4}px;height:${h + 4}px;` + CURRENT_BOX;
         layer.appendChild(box);
-      }
-      const view = window.innerHeight;
-      if (current[1] < window.scrollY + 24 || current[1] + current[3] > window.scrollY + view - 24) {
-        window.scrollTo(window.scrollX, Math.max(0, current[1] - view / 3));
       }
     },
 

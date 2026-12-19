@@ -1,6 +1,7 @@
 import HashmarkCore
 import QuickLookThumbnailing
 import UIKit
+import WebKit
 import XCTest
 
 /// The thumbnail page for a 1 MB file. The extension draws a short prefix and no equations.
@@ -58,6 +59,26 @@ final class ThumbnailMemoryTests: XCTestCase {
         let short = dir.appendingPathComponent("short.md")
         try Data("# Short café".utf8).write(to: short)
         XCTAssertEqual(try IOSQuickLookPage.markdownStart(of: short, characters: 2_000), "# Short café")
+    }
+
+    /// A long file's start that is cut short ends on a line, and a code fence open at the cut is closed.
+    func testALongFilesStartEndsOnALineAndClosesACodeFence() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let fence = String(repeating: "\u{60}", count: 3)
+        let code = (1...400).map { "let value\($0) = \($0) // a line of code" }
+        let url = dir.appendingPathComponent("fenced.md")
+        try Data(("# Code\n\n" + fence + "swift\n" + code.joined(separator: "\n") + "\n" + fence + "\n").utf8).write(to: url)
+        let start = try IOSQuickLookPage.markdownStart(of: url, characters: 2_000)
+        XCTAssertLessThanOrEqual(start.count, 2_000 + 4)
+        XCTAssertTrue(start.hasSuffix("\n" + fence), "the open fence is closed")
+        let inside = start.split(separator: "\n", omittingEmptySubsequences: false).dropFirst(3).dropLast()
+        XCTAssertFalse(inside.isEmpty)
+        for (index, line) in inside.enumerated() {
+            XCTAssertEqual(String(line), code[index], "every line of code is whole")
+        }
+        XCTAssertTrue(IOSQuickLookPage.html(markdown: start, title: "fenced", eagerMathLimit: 0).contains("<pre"), "it renders as a code block")
     }
 
     /// The image Files would show: the thumbnail extension's snapshot of the rendered page.
@@ -180,8 +201,13 @@ final class ThumbnailMemoryTests: XCTestCase {
                                                    representationTypes: .thumbnail)
         let done = expectation(description: "thumbnail")
         var image: UIImage?
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, _ in
+        let asked = ProcessInfo.processInfo.systemUptime
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, error in
             image = representation?.uiImage
+            // What the extension answered and when: the extension must always answer within 10 s (the plain-text fallback).
+            print(String(format: "THUMBNAIL-1MB answered after %.2f s: image %@, type %@, error %@",
+                         ProcessInfo.processInfo.systemUptime - asked, image == nil ? "none" : "yes",
+                         representation.map { String(describing: $0.type) } ?? "none", error.map { String(describing: $0) } ?? "none"))
             done.fulfill()
         }
         wait(for: [done], timeout: 45)

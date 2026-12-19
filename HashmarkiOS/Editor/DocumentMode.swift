@@ -50,13 +50,16 @@ enum DocumentLayout {
         return (safeLeft + side, safeRight + side)
     }
 
-    /// The same rule for the preview's page (the page is as wide as its pane: 100vw).
+    /// The same rule for the preview's page (the page is as wide as its pane: 100vw). Its side safe
+    /// areas are env()'s, or the reader's --hm-safe-* before env() reaches the page (ReaderViewController).
     static var previewCSS: String {
+        let safeLeft = "max(env(safe-area-inset-left), var(--hm-safe-left, 0px))"
+        let safeRight = "max(env(safe-area-inset-right), var(--hm-safe-right, 0px))"
         func rule(_ margin: CGFloat) -> String {
-            let side = "max(\(Int(margin))px, round(down, (100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - \(Int(columnWidth))px) / 2, 1px))"
+            let side = "max(\(Int(margin))px, round(down, (100vw - \(safeLeft) - \(safeRight) - \(Int(columnWidth))px) / 2, 1px))"
             return """
             #mdr-content.markdown-body { max-width: none; margin: 0;
-              padding-left: calc(env(safe-area-inset-left) + \(side)); padding-right: calc(env(safe-area-inset-right) + \(side)); }
+              padding-left: calc(\(safeLeft) + \(side)); padding-right: calc(\(safeRight) + \(side)); }
             """
         }
         return rule(compactMargin) + "\n@media (min-width: \(Int(wideWidth))px) {\n" + rule(wideMargin) + "\n}"

@@ -18,6 +18,15 @@ final class FindMatchLogicTests: XCTestCase {
         XCTAssertEqual(starts("ab", "abc"), [])
     }
 
+    /// Ignoring case ignores accents too, as WebKit's find in the preview does.
+    func testIgnoringCaseIgnoresAccents() {
+        let text = "café one Cafe two CAFÉ three cafe\u{301} four"
+        XCTAssertEqual(starts(text, "cafe"), [0, 9, 18, 29])
+        XCTAssertEqual(starts(text, "CAFÉ"), [0, 9, 18, 29])
+        XCTAssertEqual(starts("Cafe café cafe", "cafe", caseInsensitive: false), [10], "matching case keeps accents")
+        XCTAssertEqual(starts("😀 needle", "needle"), [3])
+    }
+
     func testWordMatchingOptions() {
         let text = "needle needles xneedle needle."
         XCTAssertEqual(starts(text, "needle", matching: .contains), [0, 7, 16, 23])

@@ -8,6 +8,8 @@ enum ReaderPage {
     /// everything in the stylesheet is sized relative to it. The text column is the editor's.
     static let css = """
     body { font: -apple-system-body; line-height: 1.6; -webkit-text-size-adjust: 100%; }
+    html { scroll-padding-top: max(env(safe-area-inset-top), var(--hm-safe-top, 0px)); scroll-padding-bottom: max(env(safe-area-inset-bottom), var(--hm-safe-bottom, 0px)); }
+    body { padding: max(env(safe-area-inset-top), var(--hm-safe-top, 0px)) 0 max(env(safe-area-inset-bottom), var(--hm-safe-bottom, 0px)); }
     \(DocumentLayout.previewCSS)
     li.task-list-item > input.task-list-item-checkbox[disabled] {
       appearance: none; -webkit-appearance: none; pointer-events: none; opacity: 1;

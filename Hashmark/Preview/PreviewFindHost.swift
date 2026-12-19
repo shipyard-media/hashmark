@@ -76,8 +76,9 @@ final class PreviewFindHost: NSView, NSTextFinderBarContainer {
 /// The preview's find client, between NSTextFinder and the web view (which implements the
 /// asynchronous find methods without declaring them).
 ///
-/// WebKit gives each match's rectangles in page coordinates, while NSTextFinder draws its
-/// highlights and current-match marker as if they were in the view's, and WebKit's
+/// WebKit gives each match's rectangles in page coordinates (scaled by the zoom, see
+/// PreviewFindMatch), while NSTextFinder draws its highlights and current-match marker as if
+/// they were in the view's, and WebKit's
 /// `scrollFindMatchToVisible:` doesn't scroll a page whose find bar isn't WebKit's own. So the
 /// matches are passed to the finder wrapped, with no rectangles of their own (it draws nothing),
 /// and the page draws them instead: every match highlighted, the current one marked, scrolled
@@ -191,7 +192,7 @@ final class PreviewFindClient: NSObject {
 /// highlights), the web view's match inside.
 final class PreviewFindMatch: NSObject {
     let inner: NSObject
-    /// The match in page coordinates.
+    /// The match in page coordinates (CSS pixels, from the top left of the page).
     let pageRect: NSRect?
     private weak var view: NSView?
 
@@ -199,7 +200,17 @@ final class PreviewFindMatch: NSObject {
         self.inner = inner
         self.view = view
         let rects = (inner.value(forKey: "textRects") as? [NSValue])?.map(\.rectValue) ?? []
-        pageRect = rects.dropFirst().reduce(rects.first) { $0?.union($1) }
+        let union = rects.dropFirst().reduce(rects.first) { $0?.union($1) }
+        pageRect = union.map { Self.pageRect(fromWebKit: $0, zoom: (view as? WKWebView).map { $0.pageZoom * $0.magnification } ?? 1) }
+    }
+
+    /// WebKit gives a match's rectangles from the top left of the page, but in the view's points:
+    /// scaled by the page zoom (the font size setting) and by magnification (pinch). The page draws
+    /// in CSS pixels, so at any zoom but 100% the highlight and the scroll to the match landed
+    /// off the match, further off the further down the page it was.
+    static func pageRect(fromWebKit rect: NSRect, zoom: CGFloat) -> NSRect {
+        guard zoom > 0, zoom != 1 else { return rect }
+        return NSRect(x: rect.minX / zoom, y: rect.minY / zoom, width: rect.width / zoom, height: rect.height / zoom)
     }
 
     @objc var containingView: NSView? { view }

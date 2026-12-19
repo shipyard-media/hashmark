@@ -1348,11 +1348,29 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateStatusBar()
         updateWordCountLabel()
         textView.updateFocusDimming()
-        if highlighter.live != nil {
+        if highlighter.live != nil, !findIsMovingTheSelection {
             highlighter.updateReveal(textView.textStorage!, to: textView.selectedRange())
         }
         if textView.typewriterMode { textView.scrollCaretToCenter() }
         sidebar.highlightHeading(containingLine: currentLine)
+    }
+
+    /// Find is moving the editor's selection: Find Next or Previous (from the find bar, the menu or
+    /// ⌘G), or the find bar's search as you type. Live mode then leaves the syntax shown or hidden
+    /// as it is. Revealing the match's line would move its text (by the width of `**` or `# `, or
+    /// a link's whole address) after the find bar has marked the match, so the highlights would
+    /// sit on the wrong words. The line is revealed once you're back in the text (any caret move,
+    /// or focus coming back to the editor). With the find bar up, a selection change while the text
+    /// isn't focused is find's: after Return in the bar, focus is often on the window itself.
+    private var findIsMovingTheSelection: Bool {
+        if textView.isPerformingFindAction { return true }
+        guard editorScrollView.isFindBarVisible, let window else { return false }
+        return window.firstResponder !== textView
+    }
+
+    func textViewDidBecomeFirstResponder() {
+        guard highlighter.live != nil, let storage = textView.textStorage else { return }
+        highlighter.updateReveal(storage, to: textView.selectedRange())
     }
 
     @objc func setWordGoal(_ sender: Any?) {

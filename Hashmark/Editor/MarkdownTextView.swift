@@ -3,12 +3,18 @@ import HashmarkCore
 
 /// What the editor needs from its window (for pasted/dropped media and links).
 protocol MarkdownTextViewHost: AnyObject {
+    /// The text view became first responder (keyboard focus came back from the find bar, say).
+    func textViewDidBecomeFirstResponder()
     /// Folder of the saved document, or nil for an untitled one.
     var documentDirectoryURL: URL? { get }
     /// Asks the user to save an untitled document; calls `then` once it has a location.
     func saveDocumentForMedia(then: @escaping () -> Void)
     /// A task checkbox drawn in Live mode was clicked.
     func toggleTask(line: Int, checked: Bool)
+}
+
+extension MarkdownTextViewHost {
+    func textViewDidBecomeFirstResponder() {}
 }
 
 /// Plain-text markdown editor with formatting commands.
@@ -80,6 +86,30 @@ final class MarkdownTextView: NSTextView {
         backgroundColor = .textBackgroundColor
         insertionPointColor = .controlAccentColor
         setAccessibilityIdentifier("editor")
+    }
+
+    // MARK: Find
+
+    /// A find action (Find Next, Find Previous, Replace…) is running, so a change to the selection
+    /// now comes from find, not from the person moving the caret.
+    private(set) var isPerformingFindAction = false
+
+    override func performFindPanelAction(_ sender: Any?) {
+        isPerformingFindAction = true
+        defer { isPerformingFindAction = false }
+        super.performFindPanelAction(sender)
+    }
+
+    override func performTextFinderAction(_ sender: Any?) {
+        isPerformingFindAction = true
+        defer { isPerformingFindAction = false }
+        super.performTextFinderAction(sender)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { host?.textViewDidBecomeFirstResponder() }
+        return became
     }
 
     // MARK: Formatting

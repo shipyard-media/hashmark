@@ -22,6 +22,8 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     var allowsLocalFiles = false
     var allowRemoteImages = false
     var themeCSS = ""
+    /// The page lays itself out under the safe areas (viewport-fit=cover) and pads for them (the iOS reader).
+    var coversSafeArea = false
     /// The page's content when it's served whole (the iOS reader); the Mac preview inserts it later.
     var body = ""
 
@@ -113,7 +115,8 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         if url.withoutFragment == templateURL {
-            let html = PreviewTemplate.html(allowRemoteImages: allowRemoteImages, body: body, themeCSS: themeCSS)
+            let html = PreviewTemplate.html(allowRemoteImages: allowRemoteImages, body: body, themeCSS: themeCSS,
+                                         coversSafeArea: coversSafeArea)
             respond(urlSchemeTask, url: url, status: 200, mime: "text/html; charset=utf-8", data: Data(html.utf8))
             return
         }

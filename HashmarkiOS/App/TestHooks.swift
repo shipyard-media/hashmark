@@ -4,6 +4,9 @@ import UIKit
 /// Launch-environment hooks for the UI tests (never set in normal use). Debug builds only: the
 /// UI tests run the Debug app, and a Release build has none of this (the stub below).
 enum TestHooks {
+    /// Tests: scripts added to every reader page at document start (in the app's content world).
+    nonisolated(unsafe) static var pageScripts: [String] = []
+
     /// `HASHMARK_UITEST_SAMPLE=1`: open a sample document at launch instead of the browser, written
     /// fresh. `HASHMARK_UITEST_SAMPLE=reopen`: open the sample as the last run left it (written only if
     /// it isn't there), so the end-to-end tests can check that an edit was saved.
@@ -84,6 +87,7 @@ enum TestHooks {
 /// Release: no test hooks. The values the app reads are fixed, and the hooks that post or observe
 /// notifications aren't compiled at all.
 enum TestHooks {
+    static var pageScripts: [String] { [] }
     static func sampleDocumentURL() -> URL? { nil }
     static var initialMode: DocumentMode { .preview }
     static var showsFormattingBar: Bool { false }
