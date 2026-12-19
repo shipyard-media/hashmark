@@ -460,18 +460,34 @@ final class IPadEditorScreenshotTests: XCTestCase {
                 app.launchEnvironment["HASHMARK_UITEST_SAMPLE"] = "1"
                 app.launchEnvironment["HASHMARK_UITEST_MODE"] = "split"
                 app.launchEnvironment["HASHMARK_UITEST_APPEARANCE"] = appearance
+                app.launchEnvironment["HASHMARK_UITEST_FORMATTING_BAR"] = "1"
                 app.launch()
                 let window = app.windows.firstMatch
                 XCTAssertTrue(window.waitForExistence(timeout: 10))
-                XCTAssertTrue(app.textViews["editor.text"].waitForExistence(timeout: 60))
-                XCTAssertTrue(app.webViews["reader.page"].staticTexts["Tidepool"].waitForExistence(timeout: 60))
+                let editor = app.textViews["editor.text"], page = app.webViews["reader.page"]
+                XCTAssertTrue(editor.waitForExistence(timeout: 60))
+                XCTAssertTrue(page.staticTexts["Tidepool"].waitForExistence(timeout: 60))
+                // The reader sets the page's value to "loaded" in didFinish: its fonts and images are in.
+                let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "loaded"), object: page)
+                XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 60), .completed, "the preview finished loading")
                 if orientation == .portrait {
                     XCTAssertLessThan(window.frame.width, window.frame.height, "portrait")
                 } else {
                     XCTAssertGreaterThan(window.frame.width, window.frame.height, "landscape")
                 }
-                sleep(2) // the preview's fonts and highlighting settle
                 try save(name: "ipad-editor-\(label)-\(appearance)", landscape: orientation != .portrait)
+
+                // Editing: the formatting bar and, when the simulator shows one, the keyboard. The
+                // panes end at the keyboard, so neither covers the text.
+                editor.tap()
+                XCTAssertTrue(app.buttons["format.bold"].waitForExistence(timeout: 10), "the formatting bar")
+                let keyboard = app.keyboards.firstMatch
+                if keyboard.waitForExistence(timeout: 5) {
+                    let clear = NSPredicate { _, _ in editor.frame.maxY <= keyboard.frame.minY + 1 && page.frame.maxY <= keyboard.frame.minY + 1 }
+                    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: clear, object: nil)], timeout: 10), .completed,
+                                   "the panes end at the keyboard: editor \(editor.frame), preview \(page.frame), keyboard \(keyboard.frame)")
+                }
+                try save(name: "ipad-editor-\(label)-\(appearance)-editing", landscape: orientation != .portrait)
                 app.terminate()
             }
         }

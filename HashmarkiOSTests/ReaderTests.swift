@@ -331,6 +331,27 @@ final class ReaderTests: XCTestCase {
         print("ENV-ARRIVAL env(safe-area-inset-top) was \(page(reader, "return window.mdrEnvFirst") ?? "?") at the first layout and reached the page \(page(reader, "return window.mdrEnvArrived ?? null") ?? "never (5 s)") ms after document start")
     }
 
+    /// The page is padded for the part of the safe area that falls on the preview's pane, not for
+    /// the whole screen's: in Split the preview is the right half, and above the keyboard the pane
+    /// ends before the home indicator.
+    @MainActor func testThePreviewPaneGetsItsOwnShareOfTheSafeArea() {
+        let screen = CGRect(x: 0, y: 0, width: 1032, height: 1376)
+        let portrait = UIEdgeInsets(top: 24, left: 0, bottom: 20, right: 0)
+        XCTAssertEqual(ReaderViewController.insets(of: screen, in: screen, safeArea: portrait), portrait, "full screen: all of it")
+        let rightHalf = CGRect(x: 516, y: 0, width: 516, height: 1376)
+        XCTAssertEqual(ReaderViewController.insets(of: rightHalf, in: screen, safeArea: portrait), portrait, "Split, portrait: top and bottom")
+        let aboveKeyboard = CGRect(x: 516, y: 0, width: 516, height: 1376 - 400)
+        XCTAssertEqual(ReaderViewController.insets(of: aboveKeyboard, in: screen, safeArea: portrait),
+                       UIEdgeInsets(top: 24, left: 0, bottom: 0, right: 0), "above the keyboard: no home indicator")
+
+        let wide = CGRect(x: 0, y: 0, width: 1376, height: 1032)
+        let landscape = UIEdgeInsets(top: 24, left: 44, bottom: 20, right: 44)
+        XCTAssertEqual(ReaderViewController.insets(of: wide, in: wide, safeArea: landscape), landscape, "full screen, landscape")
+        let wideRightHalf = CGRect(x: 688, y: 0, width: 688, height: 1032)
+        XCTAssertEqual(ReaderViewController.insets(of: wideRightHalf, in: wide, safeArea: landscape),
+                       UIEdgeInsets(top: 24, left: 0, bottom: 20, right: 44), "Split, landscape: no left inset in the middle of the screen")
+    }
+
     private static let shotsMarkdown: String = {
         let tick = "\u{60}"
         let fence = tick + tick + tick

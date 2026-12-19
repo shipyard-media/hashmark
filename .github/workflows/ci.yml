@@ -427,6 +427,29 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Check the four editing screenshots
+        # The same four with the editor focused: the formatting bar and the keyboard, for the safe areas.
+        if: always() && matrix.shard == 'screenshots'
+        run: |
+          for shot in portrait-light portrait-dark landscape-light landscape-dark; do
+            f="build/ipad-editor-screenshots/ipad-editor-$shot-editing.png"
+            test -s "$f" || { echo "::error::missing or empty: $f"; exit 1; }
+          done
+          ls -l build/ipad-editor-screenshots/ipad-editor-*-editing.png
+
+      - name: Editing screenshots
+        if: always() && matrix.shard == 'screenshots'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-editor-editing-screenshots
+          path: |
+            build/ipad-editor-screenshots/ipad-editor-portrait-light-editing.png
+            build/ipad-editor-screenshots/ipad-editor-portrait-dark-editing.png
+            build/ipad-editor-screenshots/ipad-editor-landscape-light-editing.png
+            build/ipad-editor-screenshots/ipad-editor-landscape-dark-editing.png
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Keep the test results
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
