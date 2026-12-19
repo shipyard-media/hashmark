@@ -25,11 +25,15 @@ final class LandscapeUITests: XCTestCase {
         return app
     }
 
-    func testEveryModeInLandscape() throws {
+    /// Light and dark are separate tests, each with its own 240 s allowance. One test that launched
+    /// six times finished every check and then passed the allowance while tearDown rotated back to
+    /// portrait (run 50423912088).
+    func testEveryModeInLandscapeLight() throws { try everyMode(appearance: "light") }
+    func testEveryModeInLandscapeDark() throws { try everyMode(appearance: "dark") }
+
+    private func everyMode(appearance: String) throws {
         // Split too on iPhone: a Pro Max is regular width in landscape (a smaller iPhone shows it as Edit).
-        let modes = ["edit", "split", "preview"]
-        for appearance in ["light", "dark"] {
-            for mode in modes {
+        for mode in ["edit", "split", "preview"] {
                 let app = launch(mode: mode, appearance: appearance)
                 let window = app.windows.firstMatch
                 XCTAssertTrue(window.waitForExistence(timeout: 10))
@@ -73,7 +77,6 @@ final class LandscapeUITests: XCTestCase {
                 }
                 app.terminate()
             }
-        }
     }
 
     private func save(_ app: XCUIApplication, name: String) throws {
