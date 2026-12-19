@@ -139,14 +139,20 @@ final class IPadEditorEndToEndTests: XCTestCase {
     /// by itself (typeText needs it, and fails without it), and the runner's simulator has no hardware
     /// keyboard, so no key press can move the caret. If the editor doesn't have the focus, the app is
     /// asked (TestHooks.focusEditorAtEnd, a Darwin notification) to focus it with the caret at the end.
+    /// The editor is on screen before the document has opened: the focus is waited for once its text
+    /// is in (documentOpened). On a cold simulator one accessibility snapshot can take 9 s, so the
+    /// waits leave room for a few.
     private func launchInEditMode(extra: [String: String]) -> XCUIApplication {
         let app = launch(mode: "edit", extra: extra)
-        XCTAssertTrue(editor(app).waitForExistence(timeout: 60), "the editor")
+        let editor = editor(app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 60), "the editor")
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "# Tidepool"), object: editor)
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 60), .completed, "the document opened in the editor")
         let focused = NSPredicate(format: "hasKeyboardFocus == true")
-        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: editor(app))], timeout: 5) != .completed {
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: editor)], timeout: 20) != .completed {
             CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                                  CFNotificationName(Self.focusEditorAtEnd as CFString), nil, nil, true)
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: editor(app))], timeout: 5), .completed,
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: editor)], timeout: 20), .completed,
                            "the editor has the keyboard focus")
         }
         return app

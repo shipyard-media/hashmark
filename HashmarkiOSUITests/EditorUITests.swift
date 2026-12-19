@@ -152,14 +152,18 @@ final class EditorUITests: XCTestCase {
     /// key press. A tap puts the caret where it lands, and ⌘↓ is a hardware key event: on iPad it
     /// switches the keyboard to its hardware mode and back, and the system rebuilds the shortcuts
     /// bar (with the formatting buttons in it) each time. Launched with HASHMARK_UITEST_CARET=end,
-    /// the app focuses the editor at the end when asked (TestHooks.focusEditorAtEnd).
+    /// the app focuses the editor at the end when asked (TestHooks.focusEditorAtEnd). The editor is
+    /// on screen before the document has opened, so the focus is waited for once its text is in; on
+    /// a cold simulator one accessibility snapshot can take 9 s, so the waits leave room for a few.
     private func focusEditorAtEnd(_ app: XCUIApplication) {
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "# Tidepool"), object: editor(app))
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 60), .completed, "the document opened in the editor")
         let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: editor(app))
-        if XCTWaiter.wait(for: [focused], timeout: 5) == .completed { return }
+        if XCTWaiter.wait(for: [focused], timeout: 20) == .completed { return }
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                              CFNotificationName("com.toddw.Hashmark.uitest.focusEditorAtEnd" as CFString), nil, nil, true)
         let focusedNow = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: editor(app))
-        XCTAssertEqual(XCTWaiter.wait(for: [focusedNow], timeout: 5), .completed, "the editor has the keyboard focus")
+        XCTAssertEqual(XCTWaiter.wait(for: [focusedNow], timeout: 20), .completed, "the editor has the keyboard focus")
     }
 
     /// The formatting bar formats the selection, and Undo takes it back. (The simulator's keyboard
