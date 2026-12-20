@@ -132,4 +132,4 @@ Markdown can contain raw HTML, so the preview treats every document as hostile. 
 
 ## License
 
-[MIT](LICENSE).
+[Apache License 2.0](LICENSE).
