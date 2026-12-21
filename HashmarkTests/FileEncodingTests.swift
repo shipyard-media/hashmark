@@ -118,6 +118,25 @@ final class FileEncodingTests: XCTestCase {
                       "a pending unreadable retry canceled the missing-file check")
     }
 
+    /// A fresh watcher event resets the unreadable-retry budget after an earlier unreadable burst.
+    func testAFreshEventResetsUnreadableRetriesAfterAnEarlierUnreadableBurst() throws {
+        let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
+        controller.liveReload.stop()
+        try Data([0xFF, 0xFE, 0x23]).write(to: url)
+        for _ in 0..<LiveReloadController.unreadableRetryLimit {
+            controller.liveReload.fileChanged(isRetry: true)
+        }
+        XCTAssertEqual(controller.liveReload.unreadableAttempts, LiveReloadController.unreadableRetryLimit)
+        controller.liveReload.fileChanged()
+        XCTAssertEqual(controller.liveReload.unreadableAttempts, 1)
+        let utf16 = TextFileFormat(encoding: .utf16LittleEndian, bom: Data([0xFF, 0xFE]))
+        try utf16.encode("# Notes\nRecovered.\n")!.write(to: url)
+        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nRecovered.\n" }, timeout: 5),
+                      "the fresh event did not reload after resetting the retry budget")
+        XCTAssertEqual(document.fileFormat, utf16)
+        XCTAssertEqual(controller.liveReload.unreadableAttempts, 0)
+    }
+
     func testEncodingOnlyRewriteChangesTheNextSave() throws {
         let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
         let mark = Data([0xEF, 0xBB, 0xBF])

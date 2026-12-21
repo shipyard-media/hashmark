@@ -82,7 +82,7 @@ final class LiveReloadController {
     /// A rewrite can notify before the new bytes are readable (a truncated UTF-16
     /// write fails to decode). The watcher may not fire again, so the read is retried.
     private var unreadableRetry: DispatchWorkItem?
-    private var unreadableAttempts = 0
+    private(set) var unreadableAttempts = 0
     static let unreadableRetryDelay: TimeInterval = 0.05
     static let unreadableRetryLimit = 8
 
