@@ -36,6 +36,9 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     /// The browser's content was not on screen when `present` was called. If that content
     /// later appears and the reader still is not presented, the presentation was dropped.
     private var presentedBeforeContentWasOnScreen = false
+    /// The next document, once the reader being replaced has finished presenting.
+    /// Dismissing during that presentation can be dropped, and the next document never shows.
+    private var showAfterPresentation: (() -> Void)?
     #if DEBUG
     /// Tests: skip the next `present`, as UIKit does when it drops a presentation.
     var dropNextPresentationForTesting = false
@@ -161,9 +164,23 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
                 LastOpenDocument.note("closing the open document for another: \(closed ? "closed" : "kept open")", url)
                 guard closed, let self else { return }
                 self.openReader = nil
-                self.dismiss(animated: false, completion: show)
+                self.dismissReplacedDocument(then: show)
             }
         } else if presentedViewController != nil {
+            dismiss(animated: false, completion: show)
+        } else {
+            show()
+        }
+    }
+
+    /// Dismiss the reader that was just closed, then show the next document. If that
+    /// reader is still being presented, the dismiss waits for the presentation to finish.
+    private func dismissReplacedDocument(then show: @escaping () -> Void) {
+        if presentedViewController?.isBeingPresented == true {
+            showAfterPresentation = show
+            return
+        }
+        if presentedViewController != nil {
             dismiss(animated: false, completion: show)
         } else {
             show()
@@ -191,6 +208,14 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     private func finishPresentation(of document: ReaderSplitViewController, url: URL) {
         presentationOutstanding = false
         LastOpenDocument.note("presented", url)
+        if let show = showAfterPresentation {
+            showAfterPresentation = nil
+            documentAwaitingScreen = nil
+            awaitingPresentation = nil
+            recoveredPresentation = false
+            dismissReplacedDocument(then: show)
+            return
+        }
         if document.viewIfLoaded?.window != nil {
             documentAwaitingScreen = nil
             awaitingPresentation = nil

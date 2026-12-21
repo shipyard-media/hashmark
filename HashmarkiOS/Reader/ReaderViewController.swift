@@ -31,6 +31,12 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
     private let focusEditorOnOpen: Bool
 
     private(set) var isDocumentOpen = false
+    /// `document.open` has called back, successfully or not. A close before that waits:
+    /// UIDocument does not finish a close while the open is still in progress, and it
+    /// does not finish a close of a document that never opened.
+    private var documentOpenFinished = false
+    /// A close asked for before the open finished. Run from the open callback.
+    private var closeWhenOpenFinishes: ((Bool) -> Void)?
     /// The page is loaded, so a new render replaces its content in place (no reload, no flash,
     /// and the scroll position stays).
     private var pageIsLoaded = false
@@ -181,6 +187,11 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
                 self.documentOpened()
             } else {
                 self.failedToOpen()
+            }
+            self.documentOpenFinished = true
+            if let close = self.closeWhenOpenFinishes {
+                self.closeWhenOpenFinishes = nil
+                self.finishClosing(close)
             }
         }
     }
@@ -1156,11 +1167,23 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
     private func closeDocument(_ completion: @escaping (Bool) -> Void) {
         isClosing = true
         renderTimer?.invalidate()
-        if isDocumentOpen {
-            editor.resignFirstResponder()
-            // UIDocument saves any unsaved edits as it closes.
-            document.currentText = { [text = editor.text ?? ""] in text }
+        guard documentOpenFinished else {
+            closeWhenOpenFinishes = completion
+            return
         }
+        finishClosing(completion)
+    }
+
+    private func finishClosing(_ completion: @escaping (Bool) -> Void) {
+        // The open failed, so the document is not open. Closing it never calls back.
+        guard isDocumentOpen else {
+            isClosing = false
+            completion(true)
+            return
+        }
+        editor.resignFirstResponder()
+        // UIDocument saves any unsaved edits as it closes.
+        document.currentText = { [text = editor.text ?? ""] in text }
         // Finished only once the close (and the save it makes) has, so the browser lists the
         // document as it was left.
         document.close { [weak self] success in

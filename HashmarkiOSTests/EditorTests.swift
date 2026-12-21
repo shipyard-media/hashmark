@@ -521,7 +521,8 @@ final class DocumentBrowserPresentationTests: XCTestCase {
     }
 
     /// A reader presented full screen takes the browser's view out of the window. Opening
-    /// another document still has to close the first and show the second.
+    /// another document still has to close the first and show the second. The first reader
+    /// can be on screen before its document has finished opening; that close still has to finish.
     func testAnotherDocumentOpensWhileTheFirstIsShown() throws {
         let first = try temporaryDocument()
         let second = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-\(UUID().uuidString).md")
@@ -538,5 +539,22 @@ final class DocumentBrowserPresentationTests: XCTestCase {
             (browser.presentedViewController as? ReaderSplitViewController)?.reader.document.fileURL == second
                 && (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
         }, timeout: 20), "the second reader replaced the first")
+    }
+
+    /// Closing as soon as the reader is presented, which can be before the document has opened.
+    /// UIDocument does not finish a close started while the open is still in progress.
+    func testACloseBeforeTheDocumentHasOpenedStillFinishes() throws {
+        let url = try temporaryDocument()
+        let (_, browser, _) = try hostBrowser()
+        browser.presentDocument(at: url, animated: false)
+        XCTAssertTrue(spin(until: {
+            (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
+        }, timeout: 20), "the reader is on screen")
+        let reader = try XCTUnwrap((browser.presentedViewController as? ReaderSplitViewController)?.reader)
+        var closed: Bool?
+        reader.closeForAnotherDocument { closed = $0 }
+        XCTAssertTrue(spin(until: { closed != nil }, timeout: 20), "the close finished")
+        XCTAssertEqual(closed, true)
+        XCTAssertTrue(reader.document.documentState.contains(.closed), "the document is closed")
     }
 }
