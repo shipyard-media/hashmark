@@ -99,21 +99,46 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         // While suspended (the document's text going in), highlightAll() follows and rebuilds
         // the indexes, so updating them here would scan the whole text for nothing.
         if suspended { return }
-        codeBlocks.update(afterEditing: editedRange, changeInLength: delta, in: textStorage.string as NSString)
+        let fencesRescanned = codeBlocks.update(afterEditing: editedRange, changeInLength: delta, in: textStorage.string as NSString)
         lines.update(afterEditing: editedRange, changeInLength: delta, in: textStorage.string as NSString)
         if let cursor = progressiveCursor, editedRange.location < cursor {
             progressiveCursor = max(editedRange.location, cursor + delta)
         }
         styledAhead = IndexSet() // positions moved; the edited paragraph is restyled below
         willRestyleAfterEditing?(editedRange, delta)
-        // Full-document pass keeps multi-line constructs correct; it is fast for
-        // typical documents. Very large files get paragraph-local updates.
-        if textStorage.length < 300_000 {
-            highlight(textStorage, in: NSRange(location: 0, length: textStorage.length))
-        } else {
-            let range = (textStorage.string as NSString).paragraphRange(for: editedRange)
-            highlight(textStorage, in: range)
+        // Restyle the edited neighbourhood (and, when a fence opens or closes, everything
+        // after it). A full-document pass on every keystroke made Replace All cost
+        // matches × document size.
+        let range = Self.restyleRange(afterEditing: editedRange, in: textStorage.string as NSString,
+                                      codeBlocks: codeBlocks, fencesRescanned: fencesRescanned)
+        if range.length > 0 { highlight(textStorage, in: range) }
+    }
+
+    /// The range an edit must restyle: the edited paragraphs, the line before and after
+    /// (setext underlines and Live mode's neighbouring-line checks), any overlapping
+    /// fenced block, and if a fence opened or closed, everything from the edit to the end.
+    static func restyleRange(afterEditing editedRange: NSRange, in text: NSString,
+                             codeBlocks: CodeBlockIndex, fencesRescanned: Bool) -> NSRange {
+        let length = text.length
+        guard length > 0 else { return NSRange(location: 0, length: 0) }
+        let location = min(max(editedRange.location, 0), length)
+        let edited = NSRange(location: location, length: min(max(editedRange.length, 0), length - location))
+        var range = text.paragraphRange(for: edited)
+        if range.location > 0 {
+            range = NSUnionRange(range, text.paragraphRange(for: NSRange(location: range.location - 1, length: 0)))
         }
+        if NSMaxRange(range) < length {
+            range = NSUnionRange(range, text.paragraphRange(for: NSRange(location: NSMaxRange(range), length: 0)))
+        }
+        for block in codeBlocks.blocks(overlapping: range) {
+            range = NSUnionRange(range, block)
+        }
+        if fencesRescanned {
+            range = NSUnionRange(range, NSRange(location: range.location, length: length - range.location))
+        }
+        range.location = min(range.location, length)
+        range.length = min(range.length, length - range.location)
+        return range
     }
 
     /// While true, edits only keep the code-block index current (the caller highlights

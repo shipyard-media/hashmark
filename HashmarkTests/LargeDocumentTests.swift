@@ -282,4 +282,120 @@ final class LargeDocumentTests: XCTestCase {
         }
         if timed { XCTAssertLessThan((CFAbsoluteTimeGetCurrent() - start) / 20, 0.02, "a caret move in Live mode took too long") }
     }
+
+    /// Incremental highlighting after edits matches a fresh full highlight of the same text,
+    /// including setext headings, fenced code, and opening or closing a fence.
+    func testIncrementalHighlightingMatchesAFullPass() {
+        let original = """
+        Title
+        =====
+
+        A paragraph with **bold** and `code`.
+
+        ```swift
+        let x = 1
+        # not a heading
+        ```
+
+        After the fence.
+
+        Setext candidate
+        ---
+
+        | Column | Value |
+        | --- | --- |
+        | a1 | 1 |
+
+        """
+        func restyledByEditing(_ edits: [(NSRange, String)]) -> (NSTextStorage, NSTextStorage) {
+            let (incremental, edited) = makeEditor(original)
+            incremental.highlightAll(edited)
+            for (range, replacement) in edits {
+                edited.replaceCharacters(in: range, with: replacement)
+            }
+            let (full, fresh) = makeEditor(edited.string)
+            full.highlightAll(fresh)
+            return (edited, fresh)
+        }
+        func assertSame(_ pair: (NSTextStorage, NSTextStorage), _ message: String) {
+            XCTAssertEqual(pair.0.string, pair.1.string, message)
+            XCTAssertEqual(pair.0, pair.1, message)
+        }
+
+        let ns = original as NSString
+        assertSame(restyledByEditing([(NSRange(location: ns.range(of: "bold").location, length: 0), "very ")]),
+                   "typing in a paragraph")
+        assertSame(restyledByEditing([(NSRange(location: ns.range(of: "=====").location, length: 5), "=====")]),
+                   "editing a setext underline")
+        assertSame(restyledByEditing([(NSRange(location: ns.range(of: "let x").location, length: 0), "z")]),
+                   "typing inside a fence")
+        let fence = ns.range(of: "```swift")
+        assertSame(restyledByEditing([(NSRange(location: fence.location, length: 3), "")]),
+                   "removing an opening fence restyles the former code")
+        assertSame(restyledByEditing([(NSRange(location: ns.range(of: "After the fence").location, length: 0), "```\n")]),
+                   "opening a fence restyles the rest of the document")
+        assertSame(restyledByEditing([(NSRange(location: ns.range(of: "a1").location, length: 0), "z")]),
+                   "typing in a table cell")
+    }
+
+    /// A character edit restyles a neighbourhood, not the whole document.
+    func testACharacterEditDoesNotRestyleTheWholeDocument() {
+        let text = (1...400).map { "Paragraph \($0) with **bold** and `code`.\n\n" }.joined()
+        let (highlighter, storage) = makeEditor(text)
+        highlighter.highlightAll(storage)
+        var styled = 0
+        highlighter.didStyle = { _, range in styled += range.length }
+        let location = (storage.string as NSString).range(of: "Paragraph 200").location
+        storage.replaceCharacters(in: NSRange(location: location, length: 0), with: "z")
+        XCTAssertGreaterThan(styled, 0, "the edit restyled something")
+        XCTAssertLessThan(styled, storage.length / 4, "styled \(styled) of \(storage.length)")
+        highlighter.didStyle = nil
+    }
+
+    /// Replace All is one edit per match. Incremental highlighting keeps that linear in the
+    /// matches, not matches × document size, and the result matches a full highlight.
+    func testReplaceAllOnALargeDocumentStaysIncremental() {
+        let timed = ProcessInfo.processInfo.environment["HASHMARK_NO_LATENCY_BARS"] != "1"
+        let paragraph = "The station reports the tide and the station id.\n\n"
+        let text = String(repeating: paragraph, count: 1_200) // ~60 KB, under the old 300_000 full-pass cutoff
+        let (highlighter, storage) = makeEditor(text)
+        highlighter.highlightAll(storage)
+        var styled = 0
+        highlighter.didStyle = { _, range in styled += range.length }
+        let start = CFAbsoluteTimeGetCurrent()
+        var replacements = 0
+        while true {
+            let found = (storage.string as NSString).range(of: "station")
+            if found.location == NSNotFound { break }
+            storage.replaceCharacters(in: found, with: "harbour")
+            replacements += 1
+        }
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        highlighter.didStyle = nil
+        XCTAssertEqual(replacements, 2_400)
+        XCTAssertFalse(storage.string.contains("station"))
+        // Each replacement restyles a few paragraphs, not the whole document.
+        XCTAssertLessThan(styled / replacements, storage.length / 4,
+                          "Replace All restyled \(styled) characters over \(replacements) edits of a \(storage.length)-character document")
+        if timed { XCTAssertLessThan(elapsed, 2.0, String(format: "Replace All took %.2f s", elapsed)) }
+
+        let (full, fresh) = makeEditor(storage.string)
+        full.highlightAll(fresh)
+        XCTAssertEqual(storage, fresh)
+    }
+
+    func testLiveModeIncrementalHighlightingMatchesAFullPass() {
+        let original = "Intro **bold**\n\nTitle\n=====\n\n```\ncode **x**\n```\n\nAfter\n"
+        let (incremental, edited) = makeEditor(original)
+        incremental.live = LiveStyler(bodyFont: .systemFont(ofSize: 15), monoFont: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        incremental.highlightAll(edited)
+        let location = (edited.string as NSString).range(of: "bold").location
+        edited.replaceCharacters(in: NSRange(location: location, length: 0), with: "very ")
+        let underline = (edited.string as NSString).range(of: "=====")
+        edited.replaceCharacters(in: underline, with: "=====")
+        let (full, fresh) = makeEditor(edited.string)
+        full.live = LiveStyler(bodyFont: .systemFont(ofSize: 15), monoFont: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        full.highlightAll(fresh)
+        XCTAssertEqual(edited, fresh)
+    }
 }

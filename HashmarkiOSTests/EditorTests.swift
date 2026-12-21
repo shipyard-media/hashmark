@@ -442,4 +442,81 @@ final class EditorTests: XCTestCase {
         reader.closeFailed()
         XCTAssertFalse(reader.isClosing, "no alert could be shown, so the close isn't left pending")
     }
+
+    /// Typing restyles a neighbourhood, not the whole document (the Mac editor shares this highlighter).
+    func testACharacterEditDoesNotRestyleTheWholeDocument() {
+        let editor = MarkdownEditorView()
+        let text = (1...200).map { "Paragraph \($0) with **bold**.\n\n" }.joined()
+        editor.load(text)
+        var styled = 0
+        let previousStyle = editor.highlighter.didStyle
+        editor.highlighter.didStyle = { storage, range in
+            styled += range.length
+            previousStyle?(storage, range)
+        }
+        let location = (editor.textStorage.string as NSString).range(of: "Paragraph 80").location
+        editor.textStorage.replaceCharacters(in: NSRange(location: location, length: 0), with: "z")
+        XCTAssertGreaterThan(styled, 0)
+        XCTAssertLessThan(styled, editor.textStorage.length / 4, "styled \(styled) of \(editor.textStorage.length)")
+        editor.highlighter.didStyle = previousStyle
+        let more = (editor.textStorage.string as NSString).range(of: "Paragraph 80")
+        XCTAssertEqual(editor.textStorage.attribute(.foregroundColor, at: more.location, effectiveRange: nil) as? UIColor, .label)
+    }
+}
+
+/// Launch presentation: a document asked for before the browser is ready is shown once it is,
+/// and a presentation UIKit drops is tried again from the reader's place on screen.
+final class DocumentBrowserPresentationTests: XCTestCase {
+    private func spin(until condition: () -> Bool, timeout: TimeInterval) -> Bool {
+        let started = ProcessInfo.processInfo.systemUptime
+        var met = condition()
+        while !met && ProcessInfo.processInfo.systemUptime - started < timeout {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            met = condition()
+        }
+        return met
+    }
+
+    private func temporaryDocument() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-\(UUID().uuidString).md")
+        try Data("# Launch\n".utf8).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func hostBrowser() throws -> (UIWindow, DocumentBrowserViewController, UIViewController?) {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
+        let previous = window.rootViewController
+        let browser = DocumentBrowserViewController()
+        window.rootViewController = browser
+        window.makeKeyAndVisible()
+        addTeardownBlock {
+            browser.presentedViewController?.dismiss(animated: false)
+            window.rootViewController = previous
+        }
+        return (window, browser, previous)
+    }
+
+    func testADocumentPresentedAtLaunchIsShownOnceTheBrowserIsReady() throws {
+        let url = try temporaryDocument()
+        let (_, browser, _) = try hostBrowser()
+        browser.presentDocument(at: url, animated: false)
+        XCTAssertTrue(spin(until: {
+            (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
+        }, timeout: 20), "the reader is on screen")
+        XCTAssertTrue(browser.presentedViewController is ReaderSplitViewController)
+    }
+
+    func testADroppedLaunchPresentationIsShownAgain() throws {
+        let url = try temporaryDocument()
+        let (_, browser, _) = try hostBrowser()
+        XCTAssertTrue(spin(until: { browser.view.window != nil && browser.view.bounds.width > 0 }, timeout: 10),
+                      "the browser is laid out")
+        browser.dropNextPresentationForTesting = true
+        browser.presentDocument(at: url, animated: false)
+        XCTAssertTrue(spin(until: {
+            (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
+        }, timeout: 20), "the dropped presentation was recovered")
+        XCTAssertFalse(browser.dropNextPresentationForTesting)
+    }
 }
