@@ -115,8 +115,9 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
     }
 
     /// The range an edit must restyle: the edited paragraphs, the line before and after
-    /// (setext underlines and Live mode's neighbouring-line checks), any overlapping
-    /// fenced block, and if a fence opened or closed, everything from the edit to the end.
+    /// (setext underlines and Live mode's neighbouring-line checks), any setext title or
+    /// underline straddling a range edge, any overlapping fenced block, and if a fence
+    /// opened or closed, everything from the edit to the end.
     static func restyleRange(afterEditing editedRange: NSRange, in text: NSString,
                              codeBlocks: CodeBlockIndex, fencesRescanned: Bool) -> NSRange {
         let length = text.length
@@ -124,11 +125,26 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         let location = min(max(editedRange.location, 0), length)
         let edited = NSRange(location: location, length: min(max(editedRange.length, 0), length - location))
         var range = text.paragraphRange(for: edited)
+        // Inserting a newline ends the edited paragraph at that break; include the line now after it.
+        if edited.length > 0, NSMaxRange(edited) < length {
+            range = NSUnionRange(range, text.paragraphRange(for: NSRange(location: NSMaxRange(edited), length: 0)))
+        }
         if range.location > 0 {
             range = NSUnionRange(range, text.paragraphRange(for: NSRange(location: range.location - 1, length: 0)))
         }
         if NSMaxRange(range) < length {
             range = NSUnionRange(range, text.paragraphRange(for: NSRange(location: NSMaxRange(range), length: 0)))
+        }
+        // Setext headings require both the title line and its underline inside the restyled range.
+        while range.location > 0 {
+            let firstLine = text.paragraphRange(for: NSRange(location: range.location, length: 0))
+            guard isSetextUnderline(firstLine, in: text) else { break }
+            range = NSUnionRange(range, text.paragraphRange(for: NSRange(location: range.location - 1, length: 0)))
+        }
+        while NSMaxRange(range) < length {
+            let nextLine = text.paragraphRange(for: NSRange(location: NSMaxRange(range), length: 0))
+            guard isSetextUnderline(nextLine, in: text) else { break }
+            range = NSUnionRange(range, nextLine)
         }
         for block in codeBlocks.blocks(overlapping: range) {
             range = NSUnionRange(range, block)
@@ -139,6 +155,30 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         range.location = min(range.location, length)
         range.length = min(range.length, length - range.location)
         return range
+    }
+
+    /// Matches `^[ \t]{0,3}(=+|-+)[ \t]*$` on a single line (without its trailing line break).
+    private static func isSetextUnderline(_ lineRange: NSRange, in text: NSString) -> Bool {
+        var i = lineRange.location
+        var end = NSMaxRange(lineRange)
+        while end > i {
+            let ch = text.character(at: end - 1)
+            if ch == 0x0A || ch == 0x0D { end -= 1 } else { break }
+        }
+        var indent = 0
+        while i < end && indent < 3 {
+            let ch = text.character(at: i)
+            if ch == 0x20 || ch == 0x09 { i += 1; indent += 1 } else { break }
+        }
+        guard i < end else { return false }
+        let mark = text.character(at: i)
+        guard mark == 0x3D || mark == 0x2D else { return false }
+        while i < end && text.character(at: i) == mark { i += 1 }
+        while i < end {
+            let ch = text.character(at: i)
+            if ch == 0x20 || ch == 0x09 { i += 1 } else { return false }
+        }
+        return true
     }
 
     /// While true, edits only keep the code-block index current (the caller highlights

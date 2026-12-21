@@ -398,4 +398,59 @@ final class LargeDocumentTests: XCTestCase {
         full.highlightAll(fresh)
         XCTAssertEqual(edited, fresh)
     }
+
+    /// Setext headings with no blank lines around them: editing the line directly above the title
+    /// (including inserting a newline mid-line) or directly below the underline must keep the
+    /// heading and underline styled identically to a full pass, in both plain and Live mode.
+    func testIncrementalHighlightingMatchesAFullPassAroundAdjacentSetextHeadings() {
+        let adjacent = """
+        Intro line
+        Title
+        =====
+        Next line
+        Subheading
+        ---
+        Tail line
+        """
+        let stacked = """
+        Title
+        =====
+        ---
+        After
+        """
+        func check(_ source: String, liveMode: Bool, _ label: String, edit: (NSString) -> (NSRange, String)) {
+            let (incremental, edited) = makeEditor(source)
+            let (full, fresh) = makeEditor("")
+            if liveMode {
+                let styler = LiveStyler(bodyFont: .systemFont(ofSize: 15), monoFont: .monospacedSystemFont(ofSize: 13, weight: .regular))
+                incremental.live = styler
+                full.live = styler
+            }
+            incremental.highlightAll(edited)
+            let (range, replacement) = edit(edited.string as NSString)
+            edited.replaceCharacters(in: range, with: replacement)
+            fresh.replaceCharacters(in: NSRange(location: 0, length: 0), with: edited.string)
+            full.highlightAll(fresh)
+            XCTAssertEqual(edited.string, fresh.string, "\(label) (live: \(liveMode))")
+            XCTAssertEqual(edited, fresh, "\(label) (live: \(liveMode))")
+        }
+
+        for liveMode in [false, true] {
+            check(adjacent, liveMode: liveMode, "edit line directly above setext title") { ns in
+                (NSRange(location: ns.range(of: "Intro").location, length: 0), "z")
+            }
+            check(adjacent, liveMode: liveMode, "insert newline mid-line directly above setext title") { ns in
+                (NSRange(location: ns.range(of: " line").location, length: 0), "\n")
+            }
+            check(adjacent, liveMode: liveMode, "edit line directly below ===== underline") { ns in
+                (NSRange(location: ns.range(of: "Next").location, length: 0), "z")
+            }
+            check(adjacent, liveMode: liveMode, "edit line directly below --- underline") { ns in
+                (NSRange(location: ns.range(of: "Tail").location, length: 0), "z")
+            }
+            check(stacked, liveMode: liveMode, "edit line below consecutive setext underlines") { ns in
+                (NSRange(location: ns.range(of: "After").location, length: 0), "z")
+            }
+        }
+    }
 }

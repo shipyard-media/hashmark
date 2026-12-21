@@ -29,13 +29,14 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     private var openReader: ReaderSplitViewController?
     /// `present` has been called and its completion has not run. UIDocumentBrowser can
     /// defer that presentation without setting `presentedViewController` yet; treating
-    /// that gap as a drop presents the same reader again.
+    /// that gap as a drop presents the same reader again. Bounded by `presentationWatchdog`
+    /// so a silently dropped `present` still recovers.
     private var presentationOutstanding = false
+    private var presentationWatchdog: DispatchWorkItem?
+    /// How long an unanswered `present` with nothing presented may wait before we treat it as dropped.
+    static let presentationDropTimeout: TimeInterval = 0.75
     /// This awaiting document has already been presented again after a drop.
     private var recoveredPresentation = false
-    /// The browser's content was not on screen when `present` was called. If that content
-    /// later appears and the reader still is not presented, the presentation was dropped.
-    private var presentedBeforeContentWasOnScreen = false
     /// The next document, once the reader being replaced has finished presenting.
     /// Dismissing during that presentation can be dropped, and the next document never shows.
     private var showAfterPresentation: (() -> Void)?
@@ -152,9 +153,9 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
         let show = {
             let document = ReaderSplitViewController(document: MarkdownFileDocument(fileURL: url), mode: mode, focusEditor: focusEditor)
             document.modalPresentationStyle = .fullScreen
+            self.clearAwaitingPresentation()
             self.documentAwaitingScreen = document
             self.awaitingPresentation = (url, animated)
-            self.recoveredPresentation = false
             self.showDocument(document, animated: animated, url: url)
         }
         // A document already open is saved and closed first. If that fails, it stays open (and
@@ -163,6 +164,9 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
             current.reader.closeForAnotherDocument { [weak self] closed in
                 LastOpenDocument.note("closing the open document for another: \(closed ? "closed" : "kept open")", url)
                 guard closed, let self else { return }
+                if self.documentAwaitingScreen === current {
+                    self.clearAwaitingPresentation()
+                }
                 self.openReader = nil
                 self.dismissReplacedDocument(then: show)
             }
@@ -187,65 +191,86 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
         }
     }
 
+    private func clearAwaitingPresentation() {
+        presentationWatchdog?.cancel()
+        presentationWatchdog = nil
+        documentAwaitingScreen = nil
+        awaitingPresentation = nil
+        presentationOutstanding = false
+        recoveredPresentation = false
+    }
+
     private func showDocument(_ document: ReaderSplitViewController, animated: Bool, url: URL) {
         openReader = document
+        presentationOutstanding = true
         #if DEBUG
         if dropNextPresentationForTesting {
             dropNextPresentationForTesting = false
-            presentationOutstanding = false
             LastOpenDocument.note("presentation dropped", url)
-            recoverDroppedPresentation()
+            schedulePresentationWatchdog(for: document)
             return
         }
         #endif
-        presentationOutstanding = true
-        presentedBeforeContentWasOnScreen = !browserContentIsOnScreen
+        schedulePresentationWatchdog(for: document)
         present(document, animated: animated) { [weak self] in
             self?.finishPresentation(of: document, url: url)
         }
     }
 
+    /// If UIKit drops `present` without calling its completion, `presentationOutstanding`
+    /// would stay true forever. After a short wait, if the reader is still neither on screen
+    /// nor being presented, treat it as dropped and try once more.
+    private func schedulePresentationWatchdog(for document: ReaderSplitViewController) {
+        presentationWatchdog?.cancel()
+        let check = DispatchWorkItem { [weak self, weak document] in
+            guard let self, let document,
+                  self.documentAwaitingScreen === document,
+                  self.presentationOutstanding else { return }
+            self.presentationWatchdog = nil
+            if document.viewIfLoaded?.window != nil {
+                self.clearAwaitingPresentation()
+                return
+            }
+            if self.presentedViewController === document || document.isBeingPresented
+                || document.presentingViewController != nil || self.presentedViewController != nil {
+                return
+            }
+            self.presentationOutstanding = false
+            self.recoverDroppedPresentation()
+        }
+        presentationWatchdog = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.presentationDropTimeout, execute: check)
+    }
+
     private func finishPresentation(of document: ReaderSplitViewController, url: URL) {
-        presentationOutstanding = false
         LastOpenDocument.note("presented", url)
         if let show = showAfterPresentation {
             showAfterPresentation = nil
-            documentAwaitingScreen = nil
-            awaitingPresentation = nil
-            recoveredPresentation = false
+            clearAwaitingPresentation()
             dismissReplacedDocument(then: show)
             return
         }
+        guard documentAwaitingScreen === document else { return }
+        presentationWatchdog?.cancel()
+        presentationWatchdog = nil
+        presentationOutstanding = false
         if document.viewIfLoaded?.window != nil {
-            documentAwaitingScreen = nil
-            awaitingPresentation = nil
-            recoveredPresentation = false
+            clearAwaitingPresentation()
         } else {
             recoverDroppedPresentation()
         }
     }
 
     /// If `present` was dropped, the reader is not on screen. Present it again once.
-    /// A presentation whose completion has not run is left alone.
+    /// A presentation whose completion has not run is left alone until its watchdog fires.
     private func recoverDroppedPresentation() {
         guard let document = documentAwaitingScreen, let awaiting = awaitingPresentation else { return }
         if document.viewIfLoaded?.window != nil {
-            documentAwaitingScreen = nil
-            awaitingPresentation = nil
-            presentationOutstanding = false
-            recoveredPresentation = false
+            clearAwaitingPresentation()
             return
         }
         if presentedViewController === document || document.isBeingPresented { return }
-        if presentationOutstanding {
-            // Completion has not run. UIDocumentBrowser can defer a presentation, so a
-            // reader that is merely not on screen yet is left alone. If present ran before
-            // the browser's content was on screen, and that content is now on screen with
-            // nothing presented, the presentation was dropped and its completion will not run.
-            guard presentedBeforeContentWasOnScreen, browserContentIsOnScreen,
-                  presentedViewController == nil else { return }
-            presentationOutstanding = false
-        }
+        if presentationOutstanding { return }
         guard isReadyToPresent, presentedViewController == nil, !recoveredPresentation else { return }
         recoveredPresentation = true
         presentationOutstanding = true

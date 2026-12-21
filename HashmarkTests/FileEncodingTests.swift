@@ -107,6 +107,17 @@ final class FileEncodingTests: XCTestCase {
         XCTAssertEqual(document.fileFormat, utf16)
     }
 
+    /// Deleting a file while an unreadable-rewrite retry is pending must not cancel the
+    /// missing-file check.
+    func testDeletingAFileDuringAnUnreadableRetryStillMarksItDeleted() throws {
+        let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
+        try Data([0xFF, 0xFE, 0x23]).write(to: url)
+        controller.liveReload.fileChanged()
+        try FileManager.default.removeItem(at: url)
+        XCTAssertTrue(spin(until: { document.isDeletedFromDisk }, timeout: 5),
+                      "a pending unreadable retry canceled the missing-file check")
+    }
+
     func testEncodingOnlyRewriteChangesTheNextSave() throws {
         let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
         let mark = Data([0xEF, 0xBB, 0xBF])

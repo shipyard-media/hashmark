@@ -93,6 +93,9 @@ final class LiveReloadController {
     private func fileGone() {
         emptyFileCheck?.cancel()
         emptyFileCheck = nil
+        unreadableRetry?.cancel()
+        unreadableRetry = nil
+        unreadableAttempts = 0
         guard goneCheck == nil, let url = watcher?.url else { return }
         let check = DispatchWorkItem { [weak self] in
             guard let self, self.watcher?.url == url else { return }
@@ -117,13 +120,19 @@ final class LiveReloadController {
         }
     }
 
-    func fileChanged() {
-        goneCheck?.cancel()
-        goneCheck = nil
+    func fileChanged(isRetry: Bool = false) {
+        if !isRetry {
+            unreadableRetry?.cancel()
+            unreadableRetry = nil
+            unreadableAttempts = 0
+        }
         guard let controller, let document = controller.markdownDocument, !document.isConvertingToUTF8,
               let url = document.fileURL else { return }
-        // A missing file is the watcher's onMissing path, not a rewrite to retry.
+        // A missing file is the watcher's onMissing path, not a rewrite to retry. Check before
+        // canceling goneCheck so a pending retry tick cannot drop a deletion.
         guard FileManager.default.fileExists(atPath: url.path) else { return }
+        goneCheck?.cancel()
+        goneCheck = nil
         guard let data = try? Data(contentsOf: url),
               let (disk, format) = try? TextDecoding.decodeFile(data, preferring: document.fileFormat) else {
             // The file is there but this read caught a rewrite in progress. Try again:
@@ -158,7 +167,10 @@ final class LiveReloadController {
         guard unreadableAttempts < Self.unreadableRetryLimit else { return }
         unreadableAttempts += 1
         unreadableRetry?.cancel()
-        let item = DispatchWorkItem { [weak self] in self?.fileChanged() }
+        let item = DispatchWorkItem { [weak self] in
+            self?.unreadableRetry = nil
+            self?.fileChanged(isRetry: true)
+        }
         unreadableRetry = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.unreadableRetryDelay, execute: item)
     }

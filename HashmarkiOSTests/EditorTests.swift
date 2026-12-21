@@ -514,9 +514,33 @@ final class DocumentBrowserPresentationTests: XCTestCase {
                       "the browser is laid out")
         browser.dropNextPresentationForTesting = true
         browser.presentDocument(at: url, animated: false)
+        // Dropped presentations stay outstanding until the watchdog fires, not re-presented synchronously.
+        XCTAssertNil(browser.presentedViewController)
         XCTAssertTrue(spin(until: {
             (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
         }, timeout: 20), "the dropped presentation was recovered")
+        XCTAssertFalse(browser.dropNextPresentationForTesting)
+    }
+
+    /// A dropped reader whose view never loaded never started `document.open`. Opening another
+    /// document over it must complete immediately instead of hanging waiting for an open that never runs.
+    func testOpeningAnotherDocumentOverADroppedUnloadedReaderStillWorks() throws {
+        let first = try temporaryDocument()
+        let second = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-\(UUID().uuidString).md")
+        try Data("# Second\n".utf8).write(to: second)
+        addTeardownBlock { try? FileManager.default.removeItem(at: second) }
+        let (_, browser, _) = try hostBrowser()
+        XCTAssertTrue(spin(until: { browser.view.window != nil && browser.view.bounds.width > 0 }, timeout: 10),
+                      "the browser is laid out")
+        browser.dropNextPresentationForTesting = true
+        browser.presentDocument(at: first, animated: false)
+        XCTAssertTrue(spin(until: { !browser.dropNextPresentationForTesting }, timeout: 10),
+                      "the first presentation was dropped")
+        browser.presentDocument(at: second, animated: false)
+        XCTAssertTrue(spin(until: {
+            (browser.presentedViewController as? ReaderSplitViewController)?.reader.document.fileURL == second
+                && (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
+        }, timeout: 20), "the second reader opened over the dropped unloaded reader")
         XCTAssertFalse(browser.dropNextPresentationForTesting)
     }
 
@@ -542,8 +566,16 @@ final class DocumentBrowserPresentationTests: XCTestCase {
     }
 
     /// Closing as soon as the reader is presented, which can be before the document has opened.
-    /// UIDocument does not finish a close started while the open is still in progress.
+    /// UIDocument does not finish a close started while the open is still in progress, a reader
+    /// whose view never loaded completes immediately, and two closes asked while opening both finish.
     func testACloseBeforeTheDocumentHasOpenedStillFinishes() throws {
+        let unloadedURL = try temporaryDocument()
+        let unloaded = ReaderViewController(document: MarkdownFileDocument(fileURL: unloadedURL))
+        XCTAssertNil(unloaded.viewIfLoaded)
+        var unloadedClosed: Bool?
+        unloaded.closeForAnotherDocument { unloadedClosed = $0 }
+        XCTAssertEqual(unloadedClosed, true, "closing an unloaded reader completes immediately")
+
         let url = try temporaryDocument()
         let (_, browser, _) = try hostBrowser()
         browser.presentDocument(at: url, animated: false)
@@ -551,10 +583,13 @@ final class DocumentBrowserPresentationTests: XCTestCase {
             (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
         }, timeout: 20), "the reader is on screen")
         let reader = try XCTUnwrap((browser.presentedViewController as? ReaderSplitViewController)?.reader)
-        var closed: Bool?
-        reader.closeForAnotherDocument { closed = $0 }
-        XCTAssertTrue(spin(until: { closed != nil }, timeout: 20), "the close finished")
-        XCTAssertEqual(closed, true)
+        var firstClosed: Bool?
+        var secondClosed: Bool?
+        reader.closeForAnotherDocument { firstClosed = $0 }
+        reader.closeForAnotherDocument { secondClosed = $0 }
+        XCTAssertTrue(spin(until: { firstClosed != nil && secondClosed != nil }, timeout: 20), "both closes finished")
+        XCTAssertEqual(firstClosed, true)
+        XCTAssertEqual(secondClosed, true)
         XCTAssertTrue(reader.document.documentState.contains(.closed), "the document is closed")
     }
 }

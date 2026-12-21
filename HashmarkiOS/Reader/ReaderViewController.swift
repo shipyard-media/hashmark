@@ -30,13 +30,15 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
     /// Show the keyboard when the document has opened (a new document).
     private let focusEditorOnOpen: Bool
 
+    private enum OpenState { case notStarted, opening, finished }
     private(set) var isDocumentOpen = false
-    /// `document.open` has called back, successfully or not. A close before that waits:
-    /// UIDocument does not finish a close while the open is still in progress, and it
-    /// does not finish a close of a document that never opened.
-    private var documentOpenFinished = false
-    /// A close asked for before the open finished. Run from the open callback.
-    private var closeWhenOpenFinishes: ((Bool) -> Void)?
+    /// Tracks `document.open` (started in `viewDidLoad`). Closing before `viewDidLoad`
+    /// completes immediately; closing while `.opening` waits for the open callback because
+    /// UIDocument does not finish a close started while an open is in progress.
+    private var openState: OpenState = .notStarted
+    /// Closes waiting for `document.open` or an in-flight `document.close` to finish.
+    private var pendingCloses: [(Bool) -> Void] = []
+    private var isClosingDocument = false
     /// The page is loaded, so a new render replaces its content in place (no reload, no flash,
     /// and the scroll position stays).
     private var pageIsLoaded = false
@@ -176,8 +178,12 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
             NotificationCenter.default.addObserver(self, selector: #selector(undoManagerChanged(_:)), name: name, object: nil)
         }
         document.didReload = { [weak self] in self?.documentReloaded() }
+        openState = .opening
         document.open { [weak self] success in
             guard let self else { return }
+            self.openState = .finished
+            let pending = self.pendingCloses
+            self.pendingCloses = []
             if success {
                 LastOpenDocument.remember(self.document.fileURL)
                 if !self.document.localizedName.isEmpty, self.title != self.document.localizedName {
@@ -185,13 +191,11 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
                     self.title = self.document.localizedName
                 }
                 self.documentOpened()
-            } else {
+            } else if pending.isEmpty {
                 self.failedToOpen()
             }
-            self.documentOpenFinished = true
-            if let close = self.closeWhenOpenFinishes {
-                self.closeWhenOpenFinishes = nil
-                self.finishClosing(close)
+            if !pending.isEmpty {
+                self.finishClosing(pending)
             }
         }
     }
@@ -1165,22 +1169,34 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
     /// fails, the document is still open, editable and autosaving (MarkdownFileDocument.close),
     /// the save-failed alert shows, and it calls back with false.
     private func closeDocument(_ completion: @escaping (Bool) -> Void) {
-        isClosing = true
         renderTimer?.invalidate()
-        guard documentOpenFinished else {
-            closeWhenOpenFinishes = completion
-            return
-        }
-        finishClosing(completion)
-    }
-
-    private func finishClosing(_ completion: @escaping (Bool) -> Void) {
-        // The open failed, so the document is not open. Closing it never calls back.
-        guard isDocumentOpen else {
+        switch openState {
+        case .notStarted:
+            // viewDidLoad never ran (e.g. a dropped presentation); nothing was opened.
             isClosing = false
             completion(true)
+        case .opening:
+            isClosing = true
+            pendingCloses.append(completion)
+        case .finished:
+            if isClosingDocument {
+                pendingCloses.append(completion)
+                return
+            }
+            isClosing = true
+            finishClosing([completion])
+        }
+    }
+
+    private func finishClosing(_ completions: [(Bool) -> Void]) {
+        // The open failed or the document already closed; UIDocument.close never calls back then.
+        guard isDocumentOpen else {
+            isClosing = false
+            completions.forEach { $0(true) }
             return
         }
+        isClosingDocument = true
+        pendingCloses.append(contentsOf: completions)
         editor.resignFirstResponder()
         // UIDocument saves any unsaved edits as it closes.
         document.currentText = { [text = editor.text ?? ""] in text }
@@ -1188,13 +1204,17 @@ final class ReaderViewController: UIViewController, WKNavigationDelegate, UIText
         // document as it was left.
         document.close { [weak self] success in
             guard let self else { return }
+            self.isClosingDocument = false
+            let waiting = self.pendingCloses
+            self.pendingCloses = []
             if success {
+                self.isDocumentOpen = false
                 self.isClosing = false
                 LastOpenDocument.forget()
-                completion(true)
+                waiting.forEach { $0(true) }
             } else {
                 self.closeFailed()
-                completion(false)
+                waiting.forEach { $0(false) }
             }
         }
     }
