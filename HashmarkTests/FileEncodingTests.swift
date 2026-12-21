@@ -86,11 +86,25 @@ final class FileEncodingTests: XCTestCase {
         let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
         let utf16 = TextFileFormat(encoding: .utf16LittleEndian, bom: Data([0xFF, 0xFE]))
         try utf16.encode("# Notes\nFrom elsewhere.\n")!.write(to: url)
-        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nFrom elsewhere.\n" }, timeout: 5))
+        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nFrom elsewhere.\n" }, timeout: 5),
+                      "reload missed; editor still \(controller.textView.string.debugDescription)")
         XCTAssertEqual(document.fileFormat, utf16)
         typeAtEnd("Mine.\n", in: controller)
         XCTAssertNil(saveDocument(document))
         XCTAssertEqual(try Data(contentsOf: url), utf16.encode("# Notes\nFrom elsewhere.\nMine.\n"))
+    }
+
+    /// A rewrite can be visible to the watcher before the new bytes decode. The first
+    /// read fails, and the finished file still has to be picked up.
+    func testARewriteThatStartsUndecodableIsStillReloaded() throws {
+        let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
+        let utf16 = TextFileFormat(encoding: .utf16LittleEndian, bom: Data([0xFF, 0xFE]))
+        // BOM plus one byte: UTF-16 cannot decode this, which is what a half-finished write looks like.
+        try Data([0xFF, 0xFE, 0x23]).write(to: url)
+        try utf16.encode("# Notes\nFrom elsewhere.\n")!.write(to: url)
+        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nFrom elsewhere.\n" }, timeout: 5),
+                      "the finished rewrite was not reloaded")
+        XCTAssertEqual(document.fileFormat, utf16)
     }
 
     func testEncodingOnlyRewriteChangesTheNextSave() throws {

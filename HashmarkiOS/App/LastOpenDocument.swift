@@ -11,6 +11,10 @@ import os
 /// held, and for a restore the access is handed to the document, which stops it when it closes.
 enum LastOpenDocument {
     private static let key = "lastOpenDocumentBookmark"
+    /// The path the bookmark was made from. A bookmark can fail to resolve after a
+    /// relaunch even though the file is still there; the path reopens a file inside
+    /// the container, and a file outside it only if that path is still readable.
+    private static let pathKey = "lastOpenDocumentPath"
     private static let log = Logger(subsystem: "com.toddw.Hashmark", category: "open")
     private static let openKey = "lastDocumentStillOpen"
 
@@ -45,16 +49,18 @@ enum LastOpenDocument {
         let started = generation
         generationLock.unlock()
         queue.async {
-            do {
-                let data = try url.bookmarkData()
-                generationLock.lock()
-                defer { generationLock.unlock() }
-                guard started == generation else { return }
-                UserDefaults.standard.set(data, forKey: key)
-                UserDefaults.standard.set(true, forKey: openKey)
+            let data = try? url.bookmarkData()
+            generationLock.lock()
+            defer { generationLock.unlock() }
+            guard started == generation else { return }
+            if let data { UserDefaults.standard.set(data, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+            UserDefaults.standard.set(url.path, forKey: pathKey)
+            UserDefaults.standard.set(true, forKey: openKey)
+            if data != nil {
                 note("remembered open document", url)
-            } catch {
-                note("couldn't remember the open document (\(error.localizedDescription))", url)
+            } else {
+                note("couldn't make a bookmark; remembered the open document's path", url)
             }
         }
     }
@@ -65,7 +71,10 @@ enum LastOpenDocument {
         generationLock.lock()
         generation += 1
         UserDefaults.standard.set(false, forKey: openKey)
-        if !isUITest { UserDefaults.standard.removeObject(forKey: key) }
+        if !isUITest {
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: pathKey)
+        }
         generationLock.unlock()
     }
 
@@ -77,18 +86,39 @@ enum LastOpenDocument {
         generationLock.lock()
         let stillOpen = UserDefaults.standard.bool(forKey: openKey)
         let data = UserDefaults.standard.data(forKey: key)
+        let path = UserDefaults.standard.string(forKey: pathKey)
         generationLock.unlock()
         if onlyWhileOpen, !stillOpen {
             note("the remembered document was closed; showing the browser")
             return nil
         }
-        guard let data else {
+        guard data != nil || path != nil else {
             note("no remembered document")
             return nil
         }
-        guard let (url, stale) = try? resolve(data) else {
-            note("the remembered document's bookmark didn't resolve")
-            discardBookmark(data)
+        let resolved: (url: URL, stale: Bool)?
+        if let data {
+            do {
+                resolved = try resolve(data)
+            } catch {
+                note("the remembered document's bookmark didn't resolve (\(error.localizedDescription))")
+                resolved = nil
+            }
+        } else {
+            resolved = nil
+        }
+        let url: URL
+        let stale: Bool
+        if let resolved {
+            url = resolved.url
+            stale = resolved.stale
+        } else if let path {
+            // The bookmark is missing or would not resolve. The path is enough when the file is still readable.
+            url = URL(fileURLWithPath: path)
+            stale = true
+            note("using the remembered document's path", url)
+        } else {
+            if let data { discardBookmark(data) }
             return nil
         }
         // Access first: a file outside the container may not appear to exist without it.
@@ -97,10 +127,16 @@ enum LastOpenDocument {
         note("remembered document, exists: \(exists), stale bookmark: \(stale), security-scoped: \(accessing)", url)
         if exists, stale, let fresh = try? url.bookmarkData() {
             generationLock.lock()
-            if UserDefaults.standard.data(forKey: key) == data { UserDefaults.standard.set(fresh, forKey: key) }
+            if data == nil || UserDefaults.standard.data(forKey: key) == data {
+                UserDefaults.standard.set(fresh, forKey: key)
+                UserDefaults.standard.set(url.path, forKey: pathKey)
+            }
             generationLock.unlock()
         }
-        if !exists { discardBookmark(data) }
+        if !exists {
+            if let data { discardBookmark(data) }
+            else { discardPath(path) }
+        }
         if exists, holdingAccess, accessing {
             if let previous = heldAccess { stopAccess(previous) }
             heldAccess = url
@@ -122,7 +158,18 @@ enum LastOpenDocument {
     private static func discardBookmark(_ data: Data) {
         generationLock.lock()
         defer { generationLock.unlock() }
-        if UserDefaults.standard.data(forKey: key) == data { UserDefaults.standard.removeObject(forKey: key) }
+        if UserDefaults.standard.data(forKey: key) == data {
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: pathKey)
+        }
+    }
+
+    private static func discardPath(_ path: String?) {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        if UserDefaults.standard.string(forKey: pathKey) == path {
+            UserDefaults.standard.removeObject(forKey: pathKey)
+        }
     }
 
     /// Logs what the open path did. File paths are public only in UI-test launches (CI reads them).
