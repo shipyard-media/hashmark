@@ -519,4 +519,24 @@ final class DocumentBrowserPresentationTests: XCTestCase {
         }, timeout: 20), "the dropped presentation was recovered")
         XCTAssertFalse(browser.dropNextPresentationForTesting)
     }
+
+    /// A reader presented full screen takes the browser's view out of the window. Opening
+    /// another document still has to close the first and show the second.
+    func testAnotherDocumentOpensWhileTheFirstIsShown() throws {
+        let first = try temporaryDocument()
+        let second = FileManager.default.temporaryDirectory.appendingPathComponent("Browser-\(UUID().uuidString).md")
+        try Data("# Second\n".utf8).write(to: second)
+        addTeardownBlock { try? FileManager.default.removeItem(at: second) }
+        let (_, browser, _) = try hostBrowser()
+        browser.presentDocument(at: first, animated: false)
+        XCTAssertTrue(spin(until: {
+            (browser.presentedViewController as? ReaderSplitViewController)?.reader.document.fileURL == first
+                && (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
+        }, timeout: 20), "the first reader is on screen")
+        browser.presentDocument(at: second, animated: false)
+        XCTAssertTrue(spin(until: {
+            (browser.presentedViewController as? ReaderSplitViewController)?.reader.document.fileURL == second
+                && (browser.presentedViewController as? ReaderSplitViewController)?.reader.view.window != nil
+        }, timeout: 20), "the second reader replaced the first")
+    }
 }

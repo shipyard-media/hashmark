@@ -24,19 +24,52 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     /// The document `present` was asked to show, until its view is in a window.
     private var documentAwaitingScreen: ReaderSplitViewController?
     private var awaitingPresentation: (url: URL, animated: Bool)?
+    /// The reader on screen, if any. A full-screen presentation takes this browser's view
+    /// out of the window, so the next open cannot wait for `view.window`.
+    private var openReader: ReaderSplitViewController?
+    /// `present` has been called and its completion has not run. UIDocumentBrowser can
+    /// defer that presentation without setting `presentedViewController` yet; treating
+    /// that gap as a drop presents the same reader again.
+    private var presentationOutstanding = false
+    /// This awaiting document has already been presented again after a drop.
+    private var recoveredPresentation = false
+    /// The browser's content was not on screen when `present` was called. If that content
+    /// later appears and the reader still is not presented, the presentation was dropped.
+    private var presentedBeforeContentWasOnScreen = false
     #if DEBUG
     /// Tests: skip the next `present`, as UIKit does when it drops a presentation.
     var dropNextPresentationForTesting = false
     #endif
 
-    /// Ready to present: appeared, in a window, and laid out (nonzero bounds).
+    /// Ready to present: appeared, in a window, laid out, and the browser's content is on
+    /// screen when that content is a child controller. `viewDidAppear` can run before Files
+    /// has drawn, and a presentation then can be dropped with no completion.
     private var isReadyToPresent: Bool {
         hasAppeared && view.window != nil && view.bounds.width > 0 && view.bounds.height > 0
+            && (children.isEmpty || browserContentIsOnScreen)
+    }
+
+    /// A first presentation waits until the browser is ready. Opening another document
+    /// while a reader is up does not: that reader has to be closed either way.
+    private var canPresentDocument: Bool {
+        openReader != nil || presentedViewController != nil || isReadyToPresent
+    }
+
+    /// The browser's own content is on screen. `viewDidAppear` can run before that.
+    private var browserContentIsOnScreen: Bool {
+        children.contains { child in
+            guard let childView = child.viewIfLoaded else { return false }
+            return childView.window != nil && childView.bounds.width > 0 && childView.bounds.height > 0
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         hasAppeared = true
+        if documentAwaitingScreen == nil, presentedViewController == nil,
+           openReader?.viewIfLoaded?.window == nil {
+            openReader = nil
+        }
         flushWaitingPresentations()
         recoverDroppedPresentation()
     }
@@ -52,7 +85,7 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     }
 
     private func flushWaitingPresentations() {
-        guard isReadyToPresent, !afterAppearing.isEmpty else { return }
+        guard canPresentDocument, !afterAppearing.isEmpty else { return }
         let waiting = afterAppearing
         afterAppearing = []
         waiting.forEach { $0() }
@@ -109,7 +142,7 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     /// Opens `url`, closing any document already open: in the preview (a reader) unless `mode` says otherwise.
     func presentDocument(at url: URL, animated: Bool = true, mode: DocumentMode = .preview, focusEditor: Bool = false) {
         LastOpenDocument.note("presentDocument, exists: \(FileManager.default.fileExists(atPath: url.path)), browser on screen: \(hasAppeared)", url)
-        guard isReadyToPresent else {
+        guard canPresentDocument else {
             afterAppearing.append { [weak self] in self?.presentDocument(at: url, animated: animated, mode: mode, focusEditor: focusEditor) }
             return
         }
@@ -118,14 +151,16 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
             document.modalPresentationStyle = .fullScreen
             self.documentAwaitingScreen = document
             self.awaitingPresentation = (url, animated)
+            self.recoveredPresentation = false
             self.showDocument(document, animated: animated, url: url)
         }
         // A document already open is saved and closed first. If that fails, it stays open (and
         // says so), and the new one isn't opened.
-        if let current = presentedViewController as? ReaderSplitViewController {
+        if let current = (presentedViewController as? ReaderSplitViewController) ?? openReader {
             current.reader.closeForAnotherDocument { [weak self] closed in
                 LastOpenDocument.note("closing the open document for another: \(closed ? "closed" : "kept open")", url)
                 guard closed, let self else { return }
+                self.openReader = nil
                 self.dismiss(animated: false, completion: show)
             }
         } else if presentedViewController != nil {
@@ -136,42 +171,62 @@ final class DocumentBrowserViewController: UIDocumentBrowserViewController, UIDo
     }
 
     private func showDocument(_ document: ReaderSplitViewController, animated: Bool, url: URL) {
+        openReader = document
         #if DEBUG
         if dropNextPresentationForTesting {
             dropNextPresentationForTesting = false
+            presentationOutstanding = false
             LastOpenDocument.note("presentation dropped", url)
             recoverDroppedPresentation()
             return
         }
         #endif
+        presentationOutstanding = true
+        presentedBeforeContentWasOnScreen = !browserContentIsOnScreen
         present(document, animated: animated) { [weak self] in
-            LastOpenDocument.note("presented", url)
-            if document.viewIfLoaded?.window != nil {
-                self?.documentAwaitingScreen = nil
-                self?.awaitingPresentation = nil
-            }
+            self?.finishPresentation(of: document, url: url)
         }
-        recoverDroppedPresentation()
     }
 
-    /// If `present` was dropped, the reader is not the presented controller and its view is
-    /// not in a window. Present it again. A presentation still in flight is left alone.
+    private func finishPresentation(of document: ReaderSplitViewController, url: URL) {
+        presentationOutstanding = false
+        LastOpenDocument.note("presented", url)
+        if document.viewIfLoaded?.window != nil {
+            documentAwaitingScreen = nil
+            awaitingPresentation = nil
+            recoveredPresentation = false
+        } else {
+            recoverDroppedPresentation()
+        }
+    }
+
+    /// If `present` was dropped, the reader is not on screen. Present it again once.
+    /// A presentation whose completion has not run is left alone.
     private func recoverDroppedPresentation() {
         guard let document = documentAwaitingScreen, let awaiting = awaitingPresentation else { return }
         if document.viewIfLoaded?.window != nil {
             documentAwaitingScreen = nil
             awaitingPresentation = nil
+            presentationOutstanding = false
+            recoveredPresentation = false
             return
         }
         if presentedViewController === document || document.isBeingPresented { return }
-        guard isReadyToPresent, presentedViewController == nil else { return }
+        if presentationOutstanding {
+            // Completion has not run. UIDocumentBrowser can defer a presentation, so a
+            // reader that is merely not on screen yet is left alone. If present ran before
+            // the browser's content was on screen, and that content is now on screen with
+            // nothing presented, the presentation was dropped and its completion will not run.
+            guard presentedBeforeContentWasOnScreen, browserContentIsOnScreen,
+                  presentedViewController == nil else { return }
+            presentationOutstanding = false
+        }
+        guard isReadyToPresent, presentedViewController == nil, !recoveredPresentation else { return }
+        recoveredPresentation = true
+        presentationOutstanding = true
         LastOpenDocument.note("presenting again: the reader was not on screen", awaiting.url)
         present(document, animated: false) { [weak self] in
-            LastOpenDocument.note("presented", awaiting.url)
-            if document.viewIfLoaded?.window != nil {
-                self?.documentAwaitingScreen = nil
-                self?.awaitingPresentation = nil
-            }
+            self?.finishPresentation(of: document, url: awaiting.url)
         }
     }
 
