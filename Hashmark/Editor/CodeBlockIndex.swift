@@ -95,7 +95,10 @@ struct CodeBlockIndex: Equatable {
     /// them). Edits that can't change which lines are fences (typing inside a block or a
     /// paragraph) just move the blocks after them; anything that touches a fence line, or
     /// adds a line that could be one, rescans.
-    mutating func update(afterEditing edited: NSRange, changeInLength delta: Int, in text: NSString) {
+    /// - Returns: true when the fence structure was rescanned, so later text may have
+    ///   changed from code to prose or the reverse and must be restyled.
+    @discardableResult
+    mutating func update(afterEditing edited: NSRange, changeInLength delta: Int, in text: NSString) -> Bool {
         let oldEdit = NSRange(location: edited.location, length: max(0, edited.length - delta))
         // The lines the edit touches, including the one that now starts right after it
         // (inserting a line break mid-line turns the rest of that line into a new line).
@@ -104,7 +107,7 @@ struct CodeBlockIndex: Equatable {
         let added = text.substring(with: paragraph)
         if touchesFence(oldEdit) || added.contains("```") || added.contains("~~~") {
             self = CodeBlockIndex(scanning: text)
-            return
+            return true
         }
         let oldEnd = NSMaxRange(oldEdit)
         for i in ranges.indices {
@@ -114,6 +117,7 @@ struct CodeBlockIndex: Equatable {
                 ranges[i].length += delta // the edit is inside this block's body
             }
         }
+        return false
     }
 
     /// True if `edit` overlaps or touches (inclusively) any opening or closing fence line.

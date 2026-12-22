@@ -308,14 +308,14 @@ final class IPadEditorEndToEndTests: XCTestCase {
         XCTAssertTrue(replace.waitForExistence(timeout: 5), "the replace field")
         replace.tap()
         replace.typeText("Lowest astronomical tide")
-        logButtons(app, "find and replace")
         // Replace All where the bar shows it; otherwise Replace, once for each of the four matches.
         let replaceAll = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR identifier CONTAINS[c] %@", "Replace All", "replaceAll")).firstMatch
         if replaceAll.exists {
             replaceAll.tap()
         } else {
             let replaceOne = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR identifier ==[c] %@", "Replace", "find.replaceButton")).firstMatch
-            XCTAssertTrue(replaceOne.waitForExistence(timeout: 5), "Replace in the find bar")
+            if !replaceOne.waitForExistence(timeout: 5) { logButtons(app, "find and replace") }
+            XCTAssertTrue(replaceOne.exists, "Replace in the find bar")
             for _ in 0..<4 { replaceOne.tap() }
         }
         XCTAssertTrue(wait(editor(app), toContain: "Chart datum", not: true), "every match replaced: \(text(of: editor(app)).suffix(200))")

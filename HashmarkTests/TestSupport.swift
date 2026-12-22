@@ -16,29 +16,37 @@ extension XCTestCase {
     }
 
     /// Spins the run loop until `condition` is true or the timeout passes.
+    /// The timeout is monotonic: the hosted runner's wall clock can step, and a wait
+    /// measured with `Date` then ends early or runs long. A file-change callback can
+    /// also land during the last event pass, so the condition is checked once more
+    /// after that pass.
     @discardableResult
     func spin(until condition: () -> Bool, timeout: TimeInterval = 10) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while !condition() && Date() < deadline {
+        let started = ProcessInfo.processInfo.systemUptime
+        while !condition() && ProcessInfo.processInfo.systemUptime - started < timeout {
             pumpEvents()
         }
+        if !condition() { pumpEvents() }
         return condition()
     }
 
     func spin(for seconds: TimeInterval) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline { pumpEvents() }
+        let started = ProcessInfo.processInfo.systemUptime
+        while ProcessInfo.processInfo.systemUptime - started < seconds { pumpEvents() }
     }
 
     /// Runs one pass of the real AppKit event loop. AppKit closes undo groups
     /// (and so updates the document's edited state) at the end of each event,
     /// exactly as it does for user input.
+    /// `nextEvent` is not asked to wait: its deadline is a `Date`, and a wall-clock
+    /// step can leave that call blocked long past the timeout. The run-loop pass
+    /// afterwards is what delivers file-watcher callbacks.
     private func pumpEvents() {
         let marker = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
                                         timestamp: 0, windowNumber: 0, context: nil,
                                         subtype: 0, data1: 0, data2: 0)!
         NSApp.postEvent(marker, atStart: false)
-        if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02),
+        if let event = NSApp.nextEvent(matching: .any, until: Date(),
                                        inMode: .default, dequeue: true) {
             NSApp.sendEvent(event)
         }

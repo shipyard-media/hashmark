@@ -168,7 +168,11 @@ final class ReaderTests: XCTestCase {
         addTeardownBlock { window.rootViewController = previousRoot }
         // Runs first at the end (last added): the page's own log, if it bounced.
         addTeardownBlock { [self] in dumpTrace(reader, "at the end of the test", onlyIfBounced: true) }
-        XCTAssertTrue(spin(until: { reader.pagesLoaded > 0 }, timeout: 60), "page loaded")
+        // 20 s is enough: BundleWarmUp starts WebKit before any test, waits use the monotonic
+        // clock (a Date wait once ended early when the runner's wall clock stepped), and the
+        // first ReaderTests page on CI finishes in about a second. A page that never loads
+        // still fails.
+        XCTAssertTrue(spin(until: { reader.pagesLoaded > 0 }, timeout: 20), "page loaded")
         if let t = reader.firstLoadTimings {
             print(String(format: "READER-FIRST-LOAD commit %.2f s, finish %.2f s", t.commit, t.finish))
         }
@@ -669,8 +673,8 @@ final class ReaderTests: XCTestCase {
         let reader = ReaderViewController(document: MarkdownFileDocument(fileURL: note))
         window.rootViewController = UINavigationController(rootViewController: reader)
         addTeardownBlock { window.rootViewController = previousRoot }
-        // A cold simulator can take most of 20 s to launch the WebContent process (18.7 s once on CI).
-        XCTAssertTrue(spin(until: { reader.pagesLoaded > 0 }, timeout: 60), "page loaded")
+        // BundleWarmUp starts WebKit before this test; the first page then finishes in about a second.
+        XCTAssertTrue(spin(until: { reader.pagesLoaded > 0 }, timeout: 20), "page loaded")
 
         XCTAssertTrue(reader.needsFolderAccess)
         let link = page(reader, "const a = document.querySelector('.mdr-folder-note a'); return a ? a.getAttribute('href') : null") as? String

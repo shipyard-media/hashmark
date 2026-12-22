@@ -61,6 +61,9 @@ final class LiveReloadController {
         goneCheck = nil
         emptyFileCheck?.cancel()
         emptyFileCheck = nil
+        unreadableRetry?.cancel()
+        unreadableRetry = nil
+        unreadableAttempts = 0
         watcher?.stop()
         watcher = nil
     }
@@ -76,6 +79,12 @@ final class LiveReloadController {
     /// Set while waiting to see whether a suddenly-empty file is being rewritten.
     private var emptyFileCheck: DispatchWorkItem?
     static let emptyFileGrace: TimeInterval = 0.12
+    /// A rewrite can notify before the new bytes are readable (a truncated UTF-16
+    /// write fails to decode). The watcher may not fire again, so the read is retried.
+    private var unreadableRetry: DispatchWorkItem?
+    private(set) var unreadableAttempts = 0
+    static let unreadableRetryDelay: TimeInterval = 0.05
+    static let unreadableRetryLimit = 8
 
     /// Allow atomic saves and delete-then-recreate writers to finish before showing "deleted".
     static let goneGrace: TimeInterval = 0.5
@@ -84,6 +93,9 @@ final class LiveReloadController {
     private func fileGone() {
         emptyFileCheck?.cancel()
         emptyFileCheck = nil
+        unreadableRetry?.cancel()
+        unreadableRetry = nil
+        unreadableAttempts = 0
         guard goneCheck == nil, let url = watcher?.url else { return }
         let check = DispatchWorkItem { [weak self] in
             guard let self, self.watcher?.url == url else { return }
@@ -108,12 +120,29 @@ final class LiveReloadController {
         }
     }
 
-    func fileChanged() {
+    func fileChanged(isRetry: Bool = false) {
+        if !isRetry {
+            unreadableRetry?.cancel()
+            unreadableRetry = nil
+            unreadableAttempts = 0
+        }
+        guard let controller, let document = controller.markdownDocument, !document.isConvertingToUTF8,
+              let url = document.fileURL else { return }
+        // A missing file is the watcher's onMissing path, not a rewrite to retry. Check before
+        // canceling goneCheck so a pending retry tick cannot drop a deletion.
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         goneCheck?.cancel()
         goneCheck = nil
-        guard let controller, let document = controller.markdownDocument, !document.isConvertingToUTF8,
-              let url = document.fileURL, let data = try? Data(contentsOf: url),
-              let (disk, format) = try? TextDecoding.decodeFile(data, preferring: document.fileFormat) else { return }
+        guard let data = try? Data(contentsOf: url),
+              let (disk, format) = try? TextDecoding.decodeFile(data, preferring: document.fileFormat) else {
+            // The file is there but this read caught a rewrite in progress. Try again:
+            // the writer may not send another event once the bytes are complete.
+            scheduleUnreadableRetry()
+            return
+        }
+        unreadableRetry?.cancel()
+        unreadableRetry = nil
+        unreadableAttempts = 0
         if document.isDeletedFromDisk { controller.fileCameBack(with: disk) }
         document.fileFormat = format
         emptyFileCheck?.cancel()
@@ -132,6 +161,18 @@ final class LiveReloadController {
             return
         }
         applyChange(disk, document: document, controller: controller)
+    }
+
+    private func scheduleUnreadableRetry() {
+        guard unreadableAttempts < Self.unreadableRetryLimit else { return }
+        unreadableAttempts += 1
+        unreadableRetry?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.unreadableRetry = nil
+            self?.fileChanged(isRetry: true)
+        }
+        unreadableRetry = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.unreadableRetryDelay, execute: item)
     }
 
     private func applyChange(_ disk: String, document: MarkdownDocument, controller: DocumentWindowController) {

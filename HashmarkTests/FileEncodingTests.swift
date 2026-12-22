@@ -86,11 +86,55 @@ final class FileEncodingTests: XCTestCase {
         let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
         let utf16 = TextFileFormat(encoding: .utf16LittleEndian, bom: Data([0xFF, 0xFE]))
         try utf16.encode("# Notes\nFrom elsewhere.\n")!.write(to: url)
-        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nFrom elsewhere.\n" }, timeout: 5))
+        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nFrom elsewhere.\n" }, timeout: 5),
+                      "reload missed; editor still \(controller.textView.string.debugDescription)")
         XCTAssertEqual(document.fileFormat, utf16)
         typeAtEnd("Mine.\n", in: controller)
         XCTAssertNil(saveDocument(document))
         XCTAssertEqual(try Data(contentsOf: url), utf16.encode("# Notes\nFrom elsewhere.\nMine.\n"))
+    }
+
+    /// A rewrite can be visible to the watcher before the new bytes decode. The first
+    /// read fails, and the finished file still has to be picked up.
+    func testARewriteThatStartsUndecodableIsStillReloaded() throws {
+        let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
+        let utf16 = TextFileFormat(encoding: .utf16LittleEndian, bom: Data([0xFF, 0xFE]))
+        // BOM plus one byte: UTF-16 cannot decode this, which is what a half-finished write looks like.
+        try Data([0xFF, 0xFE, 0x23]).write(to: url)
+        try utf16.encode("# Notes\nFrom elsewhere.\n")!.write(to: url)
+        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nFrom elsewhere.\n" }, timeout: 5),
+                      "the finished rewrite was not reloaded")
+        XCTAssertEqual(document.fileFormat, utf16)
+    }
+
+    /// Deleting a file while an unreadable-rewrite retry is pending must not cancel the
+    /// missing-file check.
+    func testDeletingAFileDuringAnUnreadableRetryStillMarksItDeleted() throws {
+        let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
+        try Data([0xFF, 0xFE, 0x23]).write(to: url)
+        controller.liveReload.fileChanged()
+        try FileManager.default.removeItem(at: url)
+        XCTAssertTrue(spin(until: { document.isDeletedFromDisk }, timeout: 5),
+                      "a pending unreadable retry canceled the missing-file check")
+    }
+
+    /// A fresh watcher event resets the unreadable-retry budget after an earlier unreadable burst.
+    func testAFreshEventResetsUnreadableRetriesAfterAnEarlierUnreadableBurst() throws {
+        let (document, controller, url) = try openFile(Data("# Notes\n".utf8))
+        controller.liveReload.stop()
+        try Data([0xFF, 0xFE, 0x23]).write(to: url)
+        for _ in 0..<LiveReloadController.unreadableRetryLimit {
+            controller.liveReload.fileChanged(isRetry: true)
+        }
+        XCTAssertEqual(controller.liveReload.unreadableAttempts, LiveReloadController.unreadableRetryLimit)
+        controller.liveReload.fileChanged()
+        XCTAssertEqual(controller.liveReload.unreadableAttempts, 1)
+        let utf16 = TextFileFormat(encoding: .utf16LittleEndian, bom: Data([0xFF, 0xFE]))
+        try utf16.encode("# Notes\nRecovered.\n")!.write(to: url)
+        XCTAssertTrue(spin(until: { controller.textView.string == "# Notes\nRecovered.\n" }, timeout: 5),
+                      "the fresh event did not reload after resetting the retry budget")
+        XCTAssertEqual(document.fileFormat, utf16)
+        XCTAssertEqual(controller.liveReload.unreadableAttempts, 0)
     }
 
     func testEncodingOnlyRewriteChangesTheNextSave() throws {

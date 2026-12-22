@@ -117,4 +117,19 @@ final class LastOpenDocumentTests: XCTestCase {
     func testNothingRememberedShowsTheBrowser() {
         XCTAssertNil(LastOpenDocument.url(onlyWhileOpen: true))
     }
+
+    /// A bookmark that will not resolve is not the same as a missing file. The path
+    /// remembered with it reopens the document when that file is still there.
+    func testABookmarkThatDoesNotResolveReopensTheFileFromItsPath() {
+        rememberAndWait()
+        LastOpenDocument.resolve = { _ in throw CocoaError(.fileReadUnknown) }
+        XCTAssertEqual(LastOpenDocument.url()?.standardizedFileURL.path, file.standardizedFileURL.path)
+    }
+
+    func testABookmarkThatDoesNotResolveAndAMissingFileShowsTheBrowser() throws {
+        rememberAndWait()
+        try FileManager.default.removeItem(at: file)
+        LastOpenDocument.resolve = { _ in throw CocoaError(.fileReadUnknown) }
+        XCTAssertNil(LastOpenDocument.url())
+    }
 }
